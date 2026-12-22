@@ -63,7 +63,8 @@ buildings of the wrong use are not removed; let time run and they are.
 
 ## Install
 
-- mod.io: search the game's mod hub for "Easy Zoning".
+- mod.io: <https://mod.io/g/transportfever3/m/easy-zoning>, or search the
+  game's mod hub for "Easy Zoning".
 - Manually: the game loads a local mod only from a folder named exactly
   `hummer_easy_zoning_1` inside
   `<Steam>/userdata/<your id>/3493540/local/mods/`.
@@ -148,7 +149,7 @@ the game's staging area for the in-game upload. Versions and releases:
 
 ### 導入
 
-- mod.io: ゲームの MOD ハブで「Easy Zoning」を検索してください。
+- mod.io: <https://mod.io/g/transportfever3/m/easy-zoning>。または、ゲームの MOD ハブで「Easy Zoning」を検索してください。
 - 手で入れる場合: ゲームは、`<Steam>/userdata/<あなたの ID>/3493540/local/mods/` の中の、名前がちょうど `hummer_easy_zoning_1` のフォルダからだけ読み込みます。
   - release の zip から: そのフォルダを作り、zip をその**中に**展開します（zip には上のフォルダがありません）。
   - GitHub から: `local/mods/` の中で `git clone https://github.com/hummer98/tpf3-easy-zoning hummer_easy_zoning_1`（別のフォルダ名では読み込まれません）。

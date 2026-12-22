@@ -68,7 +68,7 @@ python3 tools/release.py --github-only        # HEAD のタグの書き出し・
 
 ## 最初の公開（0.1.0）
 
-`VERSION` は 0.1.0、revision は 100 で、0.1.0 の中身は `## [Unreleased]` に書いてある。mod.io にはまだ無い。
+2026-12-22 に済んだ。下は、そのときの手順。
 
 表紙（`_metadata/0.png`）がまだ無いうちは、`python3 tools/package.py --allow-no-cover` で中身だけを確認できる（警告を出して zip を作る。その zip はアップロードできない）。`release.py` と `stage.py` は表紙が無いと止まる。
 
@@ -109,6 +109,6 @@ python3 tools/release.py --github-only        # HEAD のタグの書き出し・
 6. 説明文が変わったら、mod.io の Web のページも直す。README の mod.io の URL（5 で書いたもの）は、最初の公開の後は変わらない。
 
 ## mod.io の MOD ID の控え
-- mod.io の MOD ID は、最初のアップロードのあとにここへ書く（まだ無い）。
+- mod.io の MOD ID: 6613063（2026-12-22、0.1.0 の最初のアップロード）。
 - ゲームは、これを `local/staging_area/hummer_easy_zoning_1/_metadata/mod.io_fileid.txt` に書く（名前は fileid でも、中身は MOD ID）。`stage.py` が置き直しのたびに引き継ぐ。リポジトリには入れない（zip の `_metadata/` に入ってしまうため）。
 - ステージングのコピーが消えたときは、`stage.py --first-upload` で置き直してから、上の番号だけを書いた `mod.io_fileid.txt` をそこへ戻す。戻さずにアップロードすると、mod.io に2つ目のページができる。
