@@ -1,0 +1,15 @@
+{
+    "authors": [
+        {
+            "name": "hummer",
+            "role": "CREATOR"
+        }
+    ],
+    "description": "[English]\nZone towns by residential, commercial, industrial and no-build areas. Auto zone: click near a junction, move the cursor to size a square (100 to 2000 m from the center to an edge) and click again; residential, commercial and industrial zones are made from the buildings already there. You can also draw zones yourself, by dragging a rectangle or by clicking points. Buildings of the wrong use are removed while under construction; in a no-build zone, new buildings are cancelled. Removal works only while time is running, not while the game is paused. Click a zone to move, add or delete its points, or to delete it. Zones from Town Zoning and Smart Zoning can be added once.\nYou can add this mod to a game already in progress.\n\n[日本語]\n町を住宅・商業・工業・建設禁止の区域に分けます。「自動配置」では、交差点の近くでクリックし、カーソルで四角の大きさ（中心から辺まで 100〜2000 m）を決めてもう一度クリックすると、今ある建物から住宅・商業・工業の区域ができます。区域は、ドラッグの矩形か、ポイントのクリックで自分でも描けます。用途に合わない建物は建設中に撤去し、建設禁止の区域では建ち始めた建物を取り消します。撤去は時間が進んでいる間だけ動き、一時停止中は止まります。区域をクリックすると、点の移動・追加・削除と、区域の削除ができます。Town Zoning・Smart Zoning の区域は 1 回だけ追加できます。\n遊んでいる途中のゲームにも導入できます。",
+    "name": "Easy Zoning",
+    "summary": "Click a junction to zone the town around it as residential, commercial and industrial, or draw zones yourself. / 交差点をクリックすると、周りの町を住宅・商業・工業に分けます。区域は自分でも描けます。",
+    "tags": [
+        "Script Mod"
+    ],
+    "url": ""
+}

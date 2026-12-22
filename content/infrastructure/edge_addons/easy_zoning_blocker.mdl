@@ -1,0 +1,21 @@
+-- An empty model: the blocker is never seen (a root node only, a tiny box)
+function data()
+return {
+	boundingInfo = {
+		bbMax = { 0.1, 0.1, 0.1 },
+		bbMin = { -0.1, -0.1, 0 },
+	},
+	lods = {
+		{
+			node = {
+				name = "RootNode",
+				transf = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 },
+			},
+			visibleFrom = 0,
+			visibleTo = 1,
+		},
+	},
+	metadata = {},
+	version = 2,
+}
+end

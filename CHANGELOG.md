@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to Easy Zoning are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the mod uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). The mod's
+`revision` in `mod.json` is MAJOR * 10000 + MINOR * 100 + PATCH.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-22
+
+### Added
+- First release. An Easy Zoning button at the top left of the screen,
+  next to the Data Layers button, opens the Easy Zoning window; while it is
+  open the map switches to the Towns Layer and shows the zones' colours,
+  and closing it brings back the view you had.
+- Auto zone: click near a junction (within 35 m) to set the center, move
+  the cursor to size a square (100 to 2000 m from the center to an edge,
+  in steps of 50 m, starting at 300 m) and click again. The square turns
+  with the road whose first stretch from the junction is longest.
+  Residential, commercial and industrial zones are made from the buildings
+  already there, two neighbouring quarters joined into one residential
+  zone. One auto zone per town; a square with no commercial or no
+  industrial building is refused with the reason. Right-click or Esc
+  cancels.
+- Residential, commercial, industrial and no-build zones can be drawn by
+  hand, as a dragged rectangle (the initial setting) or by clicking points.
+- Clicking a zone selects it and opens its window, with its type and a
+  Remove button. Points can be dragged, added by double-clicking an edge and
+  deleted by right-clicking them, with snapping to junctions and roads (35
+  m) on or off. A zone drawn by hand has at most 64 points; zones smaller
+  than 10 x 10 m and zones whose edges cross are refused.
+- Buildings of the wrong use are removed while under construction, and
+  buildings that start to go up in a no-build zone are cancelled, while
+  time is running.
+- A no-build zone can also remove the lots in it, finished buildings on them
+  included (off by default): the streets along it are rebuilt without lots,
+  every 10 seconds, waiting for streets with vehicles on them. The window
+  shows how many streets wait. Tram tracks are left alone.
+- Zones of Town Zoning and Smart Zoning can be added once, from a dialog
+  shown the first time Easy Zoning runs in such a game. Smart Zoning's
+  strips and Historic Preservation zones cannot be moved and are counted.
+  The other mod's zones are left untouched.
+- A read-only command for the remote probe (`state`) shows the zones, the
+  last action and its timings (see `docs/e2e.md`).

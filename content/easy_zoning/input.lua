@@ -1,0 +1,596 @@
+-- Checks on what the player types or clicks:
+-- the radius box, the two corners of an N zone, and the point edits of
+-- every zone (grab, move, add, delete, snap). Pure Lua, so the refusals
+-- are tested without the game.
+local geom = require "hummer_easy_zoning::/easy_zoning/geom.lua"
+local split = require "hummer_easy_zoning::/easy_zoning/split.lua"
+
+local input = {}
+
+input.RADIUS_DEFAULT, input.RADIUS_MIN, input.RADIUS_MAX, input.RADIUS_STEP = 300, 100, 2000, 50
+input.RECT_MIN = 10
+
+-- the radius in 50 m steps (half up) within 100-2000; anything unreadable
+-- gives the default
+function input.radius(v)
+	if type(v) == "string" then v = tonumber(v) end
+	if type(v) ~= "number" or v ~= v then return input.RADIUS_DEFAULT end
+	local r = math.floor(v / input.RADIUS_STEP + 0.5) * input.RADIUS_STEP
+	if r < input.RADIUS_MIN then r = input.RADIUS_MIN end
+	if r > input.RADIUS_MAX then r = input.RADIUS_MAX end
+	return r
+end
+
+local function field(p, k) return p[k] end
+
+-- one pcall per form: a game vector may throw on p[1] and still have p.x
+local function read(p, i, k)
+	local ok, v = pcall(field, p, i)
+	if ok and v ~= nil then return v end
+	ok, v = pcall(field, p, k)
+	if ok then return v end
+	return nil
+end
+
+-- {x, y}, {x =, y =} or a game vector; nil if not readable
+local function point(p)
+	local t = type(p)
+	if t ~= "table" and t ~= "userdata" then return nil end
+	local x, y = read(p, 1, "x"), read(p, 2, "y")
+	if not geom.finite(x) or not geom.finite(y) then return nil end
+	return x, y
+end
+
+-- the N zone from two corners: axis-aligned (the user's choice,
+-- 2026-12-18: two clicks on a diagonal), whichever corner comes first.
+-- Returns { x0, y0, x1, y1, w, h, poly (counter-clockwise) } or nil, why.
+-- min: the shortest side, RECT_MIN when left out.
+function input.rect(p1, p2, min)
+	min = min or input.RECT_MIN
+	local ax, ay = point(p1)
+	local bx, by = point(p2)
+	if not ax or not bx then return nil, "bad_point" end
+	local x0, x1 = math.min(ax, bx), math.max(ax, bx)
+	local y0, y1 = math.min(ay, by), math.max(ay, by)
+	local w, h = x1 - x0, y1 - y0
+	if w < min or h < min then return nil, "too_small" end
+	return {
+		x0 = x0, y0 = y0, x1 = x1, y1 = y1, w = w, h = h,
+		poly = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } },
+	}
+end
+
+-- A rectangle drawn on the screen is turned by the camera (the user,
+-- 2026-12-22: the camera's angle, not the map's axes). angle is the turn
+-- of the rectangle's first side from the map's x axis, radians; the
+-- controller works it out from the camera (controller.rectAngle).
+-- The two sides of the drag p1 -> p2 along the turned axes, du and dv,
+-- with the axes u and v; nil when a point or the angle is not readable.
+function input.rectSides(p1, p2, angle)
+	local ax, ay = point(p1)
+	local bx, by = point(p2)
+	if not ax or not bx or not geom.finite(angle) then return nil end
+	local ux, uy = math.cos(angle), math.sin(angle)
+	local dx, dy = bx - ax, by - ay
+	return dx * ux + dy * uy, -dx * uy + dy * ux, { ux, uy }, { -uy, ux }
+end
+
+-- The rectangle of a drag turned by angle: { poly (counter-clockwise, p1
+-- and p2 on it), w, h } or nil, why. min is the shortest side (RECT_MIN
+-- when left out). Angle 0, or one not readable, is input.rect: the
+-- axis-aligned rectangle as before.
+function input.rectAt(p1, p2, angle, min)
+	min = min or input.RECT_MIN
+	if not geom.finite(angle) or angle == 0 then return input.rect(p1, p2, min) end
+	local du, dv, u, v = input.rectSides(p1, p2, angle)
+	if not du then return nil, "bad_point" end
+	if math.abs(du) < min or math.abs(dv) < min then return nil, "too_small" end
+	local ax, ay = point(p1)
+	local bx, by = point(p2)
+	local poly = { { ax, ay }, { ax + du * u[1], ay + du * u[2] }, { bx, by }, { ax + dv * v[1], ay + dv * v[2] } }
+	-- a drag left or down the turned axes goes round the other way
+	if du * dv < 0 then poly = { poly[1], poly[4], poly[3], poly[2] } end
+	return { poly = poly, w = math.abs(du), h = math.abs(dv) }
+end
+
+-- Grabbing the points of a zone (the user's corrections, 2026-12-18: an N
+-- zone is drawn by its diagonal once, then every zone, auto or N, is fine
+-- tuned by dragging its points one at a time). The grab reach is a screen
+-- distance, so it feels the same at every camera height; the GUI turns it
+-- into metres by reading the world points under the cursor and under a
+-- point GRAB_PX to its right.
+input.GRAB_PX = 24
+-- metres used when the world under the second screen point cannot be read
+-- (off the map, sky)
+input.GRAB_FALLBACK_M = 20
+-- points of different parcels closer than this are one point (the parcels
+-- of an auto zone share the split lines' points and the centre)
+input.SHARE_EPS = 1e-3
+-- how far a released point is pulled to a junction or a street (the same
+-- reach as Smart Zoning)
+input.SNAP_M = 35
+
+-- the grab reach in metres from the two world points the GUI read
+function input.grabMetres(a, b)
+	local ax, ay = point(a)
+	local bx, by = point(b)
+	if not ax or not bx then return input.GRAB_FALLBACK_M end
+	local d = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+	if d <= 0 then return input.GRAB_FALLBACK_M end
+	return d
+end
+
+-- The point of poly nearest to p within reach metres: its index and
+-- distance, or nil. Ties go to the lower index, so a click picks the same
+-- point every time.
+function input.pick(poly, p, reach)
+	local x, y = point(p)
+	if not x or type(poly) ~= "table" or not geom.finite(reach) or reach <= 0 then return nil end
+	local best, bestD
+	for i = 1, #poly do
+		local qx, qy = point(poly[i])
+		if qx then
+			local d = math.sqrt((qx - x) ^ 2 + (qy - y) ^ 2)
+			if d <= reach and (not bestD or d < bestD) then best, bestD = i, d end
+		end
+	end
+	return best, bestD
+end
+
+-- The points of a zone's polygons (an auto zone's parcels, or { N's poly }),
+-- each place once: { { x, y, refs = { { k, j } } } } where refs are the
+-- parcel and vertex numbers at that place. The order is the first
+-- appearance (parcel 1 vertex 1 first), so the numbers stay the same as
+-- long as no two places are merged (move refuses that).
+function input.points(polys)
+	local out = {}
+	if type(polys) ~= "table" then return out end
+	for k = 1, #polys do
+		local poly = polys[k]
+		if type(poly) == "table" then
+			for j = 1, #poly do
+				local x, y = point(poly[j])
+				if x then
+					local found
+					for _, q in ipairs(out) do
+						if math.abs(q[1] - x) <= input.SHARE_EPS and math.abs(q[2] - y) <= input.SHARE_EPS then
+							found = q
+							break
+						end
+					end
+					if not found then
+						found = { x, y, refs = {} }
+						out[#out + 1] = found
+					end
+					found.refs[#found.refs + 1] = { k, j }
+				end
+			end
+		end
+	end
+	return out
+end
+
+-- Edges that are not neighbours touch or cross (ends included: a point
+-- dropped on another edge is refused too), or two points are the same.
+-- geom.selfIntersects leaves touching out, which split's polygons need.
+local function crosses(poly)
+	local n = #poly
+	for i = 1, n do
+		for j = i + 1, n do
+			if geom.same(poly[i], poly[j], 1e-6) then return true end
+		end
+	end
+	for i = 1, n do
+		for j = i + 2, n do
+			if not (i == 1 and j == n) then
+				if geom.segCross(poly[i], poly[i % n + 1], poly[j], poly[j % n + 1], true) then return true end
+			end
+		end
+	end
+	return false
+end
+
+-- why a moved polygon is refused, or nil. A polygon that already touched
+-- itself before the move (split may make one) is held to the looser test,
+-- so it can still be moved.
+local function refusal(old, new)
+	local bad
+	if crosses(old) then bad = geom.selfIntersects(new) else bad = crosses(new) end
+	if bad then return "self_intersect" end
+	if math.abs(geom.area(new)) < input.RECT_MIN * input.RECT_MIN then return "too_small" end
+	return nil
+end
+
+-- A zone drawn by hand: the points as {x, y}, or
+-- nil, why. DRAWN_MAX is the bound zones moved from other mods already
+-- have (migrate.MAX_POINTS), so a drawn zone is no heavier for the watch
+-- and the window than a moved one. Checked in this order: too_few,
+-- too_many, bad_point, self_intersect, too_small.
+input.DRAWN_MAX = 64
+
+function input.drawnPoly(pts)
+	if type(pts) ~= "table" or #pts < 3 then return nil, "too_few" end
+	if #pts > input.DRAWN_MAX then return nil, "too_many" end
+	local poly = {}
+	for i = 1, #pts do
+		local x, y = point(pts[i])
+		if not x then return nil, "bad_point" end
+		poly[i] = { x, y }
+	end
+	if crosses(poly) then return nil, "self_intersect" end
+	if math.abs(geom.area(poly)) < input.RECT_MIN * input.RECT_MIN then return nil, "too_small" end
+	return poly
+end
+
+-- The draft of a polygon closed by a double click: its second click adds a
+-- point on top of the first one's, which crosses would refuse as two
+-- points the same, so the last point within reachM of the one before is
+-- dropped. A copy; unreadable points are kept for drawnPoly to refuse.
+function input.closeDraft(pts, reachM)
+	local out = {}
+	if type(pts) ~= "table" then return out end
+	for i = 1, #pts do out[i] = pts[i] end
+	local n = #out
+	if n >= 2 and type(reachM) == "number" then
+		local ax, ay = point(out[n - 1])
+		local bx, by = point(out[n])
+		if ax and bx and (ax - bx) ^ 2 + (ay - by) ^ 2 <= reachM * reachM then out[n] = nil end
+	end
+	return out
+end
+
+-- distance from (x, y) to the nearest edge of poly
+local function edgeDist(x, y, poly)
+	local best = math.huge
+	local n = #poly
+	for j = 1, n do
+		local a, b = poly[j], poly[j % n + 1]
+		local dx, dy = b[1] - a[1], b[2] - a[2]
+		local len2 = dx * dx + dy * dy
+		local t = 0
+		if len2 > 0 then t = math.max(0, math.min(1, ((x - a[1]) * dx + (y - a[2]) * dy) / len2)) end
+		local d = math.sqrt((a[1] + t * dx - x) ^ 2 + (a[2] + t * dy - y) ^ 2)
+		if d < best then best = d end
+	end
+	return best
+end
+
+-- a point or edge middle of a lies inside b, away from b's edges (the
+-- parcels of a zone share their edges and points, so a point on b's
+-- edge is not inside it)
+local function reaches(a, b)
+	local n = #a
+	for j = 1, n do
+		local p, q = a[j], a[j % n + 1]
+		local m = { (p[1] + q[1]) / 2, (p[2] + q[2]) / 2 }
+		for _, v in ipairs({ p, m }) do
+			if edgeDist(v[1], v[2], b) > input.SHARE_EPS and geom.pointInPolygon(v[1], v[2], b) then return true end
+		end
+	end
+	return false
+end
+
+-- Two parcels cover some of the same ground: their edges cross (inside
+-- both edges; a shared point or a shared piece of edge is not a
+-- crossing), or a point or edge middle of one lies inside the other
+-- (the reviewer, 2026-12-18: a moved or added point could push one
+-- parcel into its neighbour, and both would then claim the same lots).
+local function overlaps(a, b)
+	local n, m = #a, #b
+	for i = 1, n do
+		for j = 1, m do
+			if geom.segCross(a[i], a[i % n + 1], b[j], b[j % m + 1]) then return true end
+		end
+	end
+	return reaches(a, b) or reaches(b, a)
+end
+
+-- the first changed parcel that now overlaps another parcel of the zone,
+-- or nil. A pair that already overlapped before the edit (split may give
+-- a sliver) is let be, so the zone can still be edited.
+local function overlapRefusal(old, new, changed)
+	local isChanged = {}
+	for _, k in ipairs(changed) do isChanged[k] = true end
+	for _, k in ipairs(changed) do
+		for m = 1, #new do
+			if m ~= k and not (isChanged[m] and m < k) then
+				if overlaps(new[k], new[m]) and not overlaps(old[k], old[m]) then return k end
+			end
+		end
+	end
+	return nil
+end
+
+local function copyPoly(poly)
+	local out = {}
+	for k = 1, #poly do out[k] = { poly[k][1], poly[k][2] } end
+	return out
+end
+
+-- The polygon after moving point i to p, as a new table ({x, y} points),
+-- or nil, why: "bad_poly" | "bad_index" | "bad_point" | "self_intersect" |
+-- "too_small" (under 10 m x 10 m of area). The caller keeps the old
+-- polygon when refused, which puts the point back.
+function input.movePoint(poly, i, p)
+	if not geom.validPoly(poly) then return nil, "bad_poly" end
+	i = tonumber(i)
+	if not i or i ~= math.floor(i) or i < 1 or i > #poly then return nil, "bad_index" end
+	local x, y = point(p)
+	if not x then return nil, "bad_point" end
+	local out = copyPoly(poly)
+	out[i] = { x, y }
+	local why = refusal(poly, out)
+	if why then return nil, why end
+	return out
+end
+
+-- "bad_poly"[, parcel] when a polygon is not a polygon
+local function checkAll(polys)
+	if type(polys) ~= "table" or #polys == 0 then return "bad_poly" end
+	for k = 1, #polys do
+		if not geom.validPoly(polys[k]) then return "bad_poly", k end
+	end
+	return nil
+end
+
+-- p is on a place of the zone other than skip
+local function onPlace(pts, x, y, skip)
+	for k, q in ipairs(pts) do
+		if k ~= skip and math.abs(q[1] - x) <= input.SHARE_EPS and math.abs(q[2] - y) <= input.SHARE_EPS then return true end
+	end
+	return false
+end
+
+-- Moves place i of input.points(polys) to p in every polygon that has it
+-- (the parcels on both sides of a split line move together, so no gap
+-- opens). Each changed polygon gets movePoint's checks. Returns the new
+-- polygons (all of them, unchanged ones copied) and the changed parcel
+-- numbers, or nil, why[, parcel]: why as movePoint's, "on_point" (p is
+-- on another place of the zone, which would merge the two) or "overlap"
+-- (a changed parcel now covers part of another parcel of the zone).
+function input.movePoints(polys, i, p)
+	local bad, badK = checkAll(polys)
+	if bad then return nil, bad, badK end
+	local pts = input.points(polys)
+	i = tonumber(i)
+	if not i or i ~= math.floor(i) or i < 1 or i > #pts then return nil, "bad_index" end
+	local x, y = point(p)
+	if not x then return nil, "bad_point" end
+	if onPlace(pts, x, y, i) then return nil, "on_point" end
+	local out, changed = {}, {}
+	for k = 1, #polys do out[k] = copyPoly(polys[k]) end
+	for _, r in ipairs(pts[i].refs) do
+		local k, j = r[1], r[2]
+		out[k][j] = { x, y }
+		if changed[#changed] ~= k then changed[#changed + 1] = k end
+	end
+	for _, k in ipairs(changed) do
+		local why = refusal(polys[k], out[k])
+		if why then return nil, why, k end
+	end
+	local k = overlapRefusal(polys, out, changed)
+	if k then return nil, "overlap", k end
+	return out, changed
+end
+
+-- the place numbers (input.points) of every vertex: at[k][j] = place
+local function placeMap(pts)
+	local at = {}
+	for n, q in ipairs(pts) do
+		for _, r in ipairs(q.refs) do
+			at[r[1]] = at[r[1]] or {}
+			at[r[1]][r[2]] = n
+		end
+	end
+	return at
+end
+
+-- the place after place i along its first polygon: the edge the e2e
+-- command addPoint {id, i, p} means ("between point i and the next")
+function input.nextPlace(polys, i)
+	if checkAll(polys) then return nil end
+	local pts = input.points(polys)
+	i = tonumber(i)
+	if not i or not pts[i] then return nil end
+	local r = pts[i].refs[1]
+	local at = placeMap(pts)
+	local poly = polys[r[1]]
+	return at[r[1]][r[2] % #poly + 1]
+end
+
+-- The edge of a zone nearest to p within reach metres: the places a, b
+-- at its ends and the distance, or nil (the GUI's double-click; the GUI
+-- measures in metres from input.grabMetres like the points).
+function input.pickEdge(polys, p, reach)
+	local x, y = point(p)
+	if not x or checkAll(polys) or not geom.finite(reach) or reach <= 0 then return nil end
+	local pts = input.points(polys)
+	local at = placeMap(pts)
+	local bestA, bestB, bestD
+	for k = 1, #polys do
+		local poly = polys[k]
+		for j = 1, #poly do
+			local j2 = j % #poly + 1
+			local dx, dy = poly[j2][1] - poly[j][1], poly[j2][2] - poly[j][2]
+			local len2 = dx * dx + dy * dy
+			local t = 0
+			if len2 > 0 then t = math.max(0, math.min(1, ((x - poly[j][1]) * dx + (y - poly[j][2]) * dy) / len2)) end
+			local d = math.sqrt((poly[j][1] + t * dx - x) ^ 2 + (poly[j][2] + t * dy - y) ^ 2)
+			if d <= reach and (not bestD or d < bestD) then
+				bestA, bestB, bestD = at[k][j], at[k][j2], d
+			end
+		end
+	end
+	return bestA, bestB, bestD
+end
+
+-- Adds p on the edge between places a and b in every polygon that has
+-- that edge (the user, 2026-12-18: points can be added and deleted; an
+-- edge shared by two parcels gets the point in both, so no gap opens).
+-- b may be nil: the place after a (input.nextPlace). Returns the new
+-- polygons and the changed parcel numbers, or nil, why[, parcel]: why =
+-- "bad_poly" | "bad_index" | "bad_point" | "bad_edge" (a and b are not
+-- the ends of one edge) | "on_point" | "self_intersect" | "too_small" |
+-- "overlap".
+function input.insertPoint(polys, a, b, p)
+	local why, bad = checkAll(polys)
+	if why then return nil, why, bad end
+	local pts = input.points(polys)
+	a = tonumber(a)
+	if b == nil and a then b = input.nextPlace(polys, a) end
+	b = tonumber(b)
+	if not a or not b or not pts[a] or not pts[b] or a == b then return nil, "bad_index" end
+	local x, y = point(p)
+	if not x then return nil, "bad_point" end
+	if onPlace(pts, x, y) then return nil, "on_point" end
+	local at = placeMap(pts)
+	local out, changed = {}, {}
+	for k = 1, #polys do
+		local poly = polys[k]
+		local n = #poly
+		local o = copyPoly(poly)
+		-- from the end, so an insert does not move the vertices still to look at
+		for j = n, 1, -1 do
+			local j2 = j % n + 1
+			local u, v = at[k][j], at[k][j2]
+			if (u == a and v == b) or (u == b and v == a) then
+				table.insert(o, j + 1, { x, y })
+				if changed[#changed] ~= k then changed[#changed + 1] = k end
+			end
+		end
+		out[k] = o
+	end
+	if #changed == 0 then return nil, "bad_edge" end
+	for _, k in ipairs(changed) do
+		local w = refusal(polys[k], out[k])
+		if w then return nil, w, k end
+	end
+	local k = overlapRefusal(polys, out, changed)
+	if k then return nil, "overlap", k end
+	return out, changed
+end
+
+-- The place number (input.points) of the point input.insertPoint(polys,
+-- a, b, p) adds, whatever p is: it goes in after vertex j of the first
+-- polygon k with the edge, so it comes after the places seen up to there.
+-- The GUI grabs it before the game has snapped p (a snapped point lands
+-- elsewhere on the map, not elsewhere in the numbering). b may be nil as
+-- in insertPoint. nil when a and b are not the ends of an edge.
+function input.insertedPlace(polys, a, b)
+	if checkAll(polys) then return nil end
+	local pts = input.points(polys)
+	a = tonumber(a)
+	if b == nil and a then b = input.nextPlace(polys, a) end
+	b = tonumber(b)
+	if not a or not b or not pts[a] or not pts[b] or a == b then return nil end
+	local at = placeMap(pts)
+	local seen, count = {}, 0
+	for k = 1, #polys do
+		local n = #polys[k]
+		for j = 1, n do
+			local u, v = at[k][j], at[k][j % n + 1]
+			if not seen[u] then seen[u], count = true, count + 1 end
+			if (u == a and v == b) or (u == b and v == a) then return count + 1 end
+		end
+	end
+	return nil
+end
+
+-- Takes place i out of every polygon that has it. Returns the new
+-- polygons and the changed parcel numbers, or nil, why[, parcel]: why =
+-- "bad_poly" | "bad_index" | "shared_center" (the place is in 3 or more
+-- parcels, like an auto zone's centre: taking it out of all of them
+-- leaves a hole in the middle, and filling it would mean choosing whose
+-- ground it becomes: refused rather than filled) |
+-- "too_few" (a polygon would keep under 3 points) | "self_intersect" |
+-- "too_small" | "overlap".
+function input.deletePoint(polys, i)
+	local why, bad = checkAll(polys)
+	if why then return nil, why, bad end
+	local pts = input.points(polys)
+	i = tonumber(i)
+	if not i or i ~= math.floor(i) or not pts[i] then return nil, "bad_index" end
+	local parcels, nParcels = {}, 0
+	for _, r in ipairs(pts[i].refs) do
+		if not parcels[r[1]] then parcels[r[1]], nParcels = true, nParcels + 1 end
+	end
+	if nParcels >= 3 then return nil, "shared_center" end
+	local at = placeMap(pts)
+	local out, changed = {}, {}
+	for k = 1, #polys do
+		local o = {}
+		for j = 1, #polys[k] do
+			if at[k][j] ~= i then o[#o + 1] = { polys[k][j][1], polys[k][j][2] } end
+		end
+		if #o < #polys[k] then
+			if #o < 3 then return nil, "too_few", k end
+			changed[#changed + 1] = k
+		end
+		out[k] = o
+	end
+	for _, k in ipairs(changed) do
+		local w = refusal(polys[k], out[k])
+		if w then return nil, w, k end
+	end
+	local k = overlapRefusal(polys, out, changed)
+	if k then return nil, "overlap", k end
+	return out, changed
+end
+
+-- nearest point to (x, y) on segment a-b and its distance
+local function onSegment(x, y, a, b)
+	local dx, dy = b[1] - a[1], b[2] - a[2]
+	local len2 = dx * dx + dy * dy
+	local t = 0
+	if len2 > 0 then
+		t = ((x - a[1]) * dx + (y - a[2]) * dy) / len2
+		if t < 0 then t = 0 elseif t > 1 then t = 1 end
+	end
+	local qx, qy = a[1] + t * dx, a[2] + t * dy
+	return qx, qy, math.sqrt((qx - x) ^ 2 + (qy - y) ^ 2)
+end
+
+-- Where a released point goes with Snap on (the user, 2026-12-18:
+-- road / junction snapping that can be switched): the nearest junction
+-- (a node with 3 or more streets) within reach, else the nearest point on
+-- a street within reach, else p itself. net is split.fromEdges's table.
+-- Returns { x, y }, why ("snap_node" | "snap_edge" | "none"), and the node
+-- id or the edge id.
+function input.snap(p, net, reach)
+	local x, y = point(p)
+	if not x then return nil, "bad_point" end
+	reach = geom.finite(reach) and reach or input.SNAP_M
+	if type(net) ~= "table" or reach <= 0 then return { x, y }, "none" end
+	local best, bestD, bestId
+	for id, n in pairs(net) do
+		if type(n) == "table" and type(n.edges) == "table" and #n.edges >= 3 and type(n.pos) == "table" then
+			local d = math.sqrt((n.pos[1] - x) ^ 2 + (n.pos[2] - y) ^ 2)
+			-- ties go to the lower id (as numbers): pairs has no order
+			if d <= reach and (not bestD or d < bestD or (d == bestD and split.idLess(id, bestId))) then
+				best, bestD, bestId = { n.pos[1], n.pos[2] }, d, id
+			end
+		end
+	end
+	if best then return best, "snap_node", bestId end
+	for _, n in pairs(net) do
+		if type(n) == "table" and type(n.edges) == "table" then
+			for _, e in ipairs(n.edges) do
+				local pts = type(e) == "table" and e.pts
+				if type(pts) == "table" then
+					for k = 1, #pts - 1 do
+						local qx, qy, d = onSegment(x, y, pts[k], pts[k + 1])
+						-- ties go to the lower edge id, not to pairs' order
+						if d <= reach and (not bestD or d < bestD
+							or (d == bestD and split.idLess(e.id, bestId))) then
+							best, bestD, bestId = { qx, qy }, d, e.id
+						end
+					end
+				end
+			end
+		end
+	end
+	if best then return best, "snap_edge", bestId end
+	return { x, y }, "none"
+end
+
+return input
