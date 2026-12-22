@@ -2488,7 +2488,7 @@ test("layer: a double-click after its second click closes three corners", functi
 	layerTeardown()
 end)
 
--- order (b): press, DoubleClicked, release, click in one step; the
+-- order (b), the game's [計測, 40464]: press, DoubleClicked, release, click; the
 -- release after the close starts no new polygon
 test("layer: a double-click before its release closes, and the release starts no polygon", function()
 	local G = polyScene("C", TRI)
@@ -2502,8 +2502,7 @@ test("layer: a double-click before its release closes, and the release starts no
 	sel.onProcessMouseEvent({ type = T.Clicked, button = 0, x = 600, y = 600 })
 	eq(G.peek().draft, nil, "no new draft")
 	eq(#sentCmds, sent + 1)
-	-- a step later a click starts the next one
-	G.step(2)
+	-- the next click starts the next one
 	G.click(700, 700); eq(G.peek().draft.n, 1)
 	layerTeardown()
 end)
@@ -2535,6 +2534,130 @@ test("layer: a DoubleClicked after a close by the first corner adds nothing", fu
 	sel.onProcessMouseEvent({ type = T.DoubleClicked, button = 0, x = 502, y = 502 })
 	sel.onProcessMouseEvent({ type = T.Released, button = 0, x = 502, y = 502 })
 	eq(#sentCmds, sent + 1); eq(G.peek().draft, nil)
+	layerTeardown()
+end)
+
+-- e2e: a real double-click 60 ms apart closes on its second press, and
+-- its release comes steps later; that release started the next polygon
+test("layer: the release of the double that closed starts no polygon however late, the next press does", function()
+	for _, held in ipairs({ 0, 1, 2, 5, 300 }) do
+		-- the order of the second press and its DoubleClicked is not known
+		for _, pressFirst in ipairs({ true, false }) do
+			local what = held .. " steps, " .. (pressFirst and "press first" or "double first")
+			local G = polyScene("C", TRI)
+			local T = api.gui.mouse.Event.Type
+			local sel = G.action().children[1]
+			local sent = #sentCmds
+			local function left(t) return sel.onProcessMouseEvent({ type = t, button = 0, x = 600, y = 600 }) end
+			G.step(3)
+			left(pressFirst and T.Pressed or T.DoubleClicked)
+			left(pressFirst and T.DoubleClicked or T.Pressed)
+			eq(#sentCmds, sent + 1, what); eq(#sentCmds[#sentCmds].param.poly, 3, what)
+			if held > 0 then G.step(held) end
+			eq(left(T.Released), true, what .. ": the release is the tool's")
+			eq(left(T.Clicked), true, what .. ": its Clicked too")
+			eq(G.peek().draft, nil, what .. ": no new draft")
+			-- at once, in the same place: a click of its own
+			G.click(600, 600)
+			eq(G.peek().draft.n, 1, what .. ": the next press draws")
+			eq(#sentCmds, sent + 1, what)
+			layerTeardown()
+		end
+	end
+end)
+
+test("layer: a lost release of the double that closed does not take the next click", function()
+	local G = polyScene("C", TRI)
+	local T = api.gui.mouse.Event.Type
+	local sel = G.action().children[1]
+	sel.onProcessMouseEvent({ type = T.Pressed, button = 0, x = 600, y = 600 })
+	sel.onProcessMouseEvent({ type = T.DoubleClicked, button = 0, x = 600, y = 600 })
+	eq(G.peek().draft, nil)
+	G.click(700, 700); eq(G.peek().draft.n, 1, "the next press draws at once")
+	layerTeardown()
+end)
+
+-- a double-click on the first corner: its first click closes, and its
+-- second press has no draft to close, but its release is no corner either
+test("layer: a double-click on the first corner leaves no point, however late its release", function()
+	local G = polyScene("I", TRI)
+	local T = api.gui.mouse.Event.Type
+	local sel = G.action().children[1]
+	local sent = #sentCmds
+	G.click(502, 502)
+	eq(#sentCmds, sent + 1, "the first click closes")
+	G.step(4)
+	sel.onProcessMouseEvent({ type = T.Pressed, button = 0, x = 502, y = 502 })
+	sel.onProcessMouseEvent({ type = T.DoubleClicked, button = 0, x = 502, y = 502 })
+	G.step(4)
+	eq(sel.onProcessMouseEvent({ type = T.Released, button = 0, x = 502, y = 502 }), true)
+	eq(G.peek().draft, nil); eq(#sentCmds, sent + 1)
+	-- a close by the first corner takes no click that is not a double's
+	G.click(700, 700); eq(G.peek().draft.n, 1)
+	layerTeardown()
+end)
+
+-- only the closing double's release is spent: a double that closed nothing,
+-- away from the close or after a point taken back, is a click as any
+test("layer: a double away from the close, or after a point taken back, draws its point", function()
+	for _, pressFirst in ipairs({ true, false }) do
+		for _, by in ipairs({ "corner", "double", "taken back" }) do
+			local what = by .. (pressFirst and ", press first" or ", double first")
+			local G = polyScene("C", by == "taken back" and { { 700, 700 } } or TRI)
+			local T = api.gui.mouse.Event.Type
+			local sel = G.action().children[1]
+			local function left(t, x, y) return sel.onProcessMouseEvent({ type = t, button = 0, x = x, y = y }) end
+			local sent = #sentCmds
+			if by == "corner" then
+				G.click(502, 502)
+			elseif by == "double" then
+				left(T.Pressed, 600, 600); left(T.DoubleClicked, 600, 600)
+				left(T.Released, 600, 600); left(T.Clicked, 600, 600)
+			else
+				G.right(700, 700)
+			end
+			eq(G.peek().draft, nil, what); eq(G.peek().mode, "draw", what)
+			eq(#sentCmds, sent + (by == "taken back" and 0 or 1), what)
+			G.step(3)
+			left(pressFirst and T.Pressed or T.DoubleClicked, 700, 700)
+			left(pressFirst and T.DoubleClicked or T.Pressed, 700, 700)
+			left(T.Released, 700, 700); left(T.Clicked, 700, 700)
+			truthy(G.peek().draft, what .. ": the click is not swallowed")
+			eq(G.peek().draft.n, 1, what)
+			layerTeardown()
+		end
+	end
+end)
+
+-- the closing double's button held and the map dragged: its release is a
+-- drag's, the game's as any other, and still no corner
+test("layer: the closing double's release after a drag is left to the game and adds no point", function()
+	local G = polyScene("C", TRI)
+	local T = api.gui.mouse.Event.Type
+	local sel = G.action().children[1]
+	local sent = #sentCmds
+	local function left(t, x) return sel.onProcessMouseEvent({ type = t, button = 0, x = x, y = 600 }) end
+	left(T.Pressed, 600); left(T.DoubleClicked, 600)
+	eq(#sentCmds, sent + 1)
+	G.step(3)
+	left(T.Moved, 640)
+	eq(left(T.Released, 640), false, "the drag's release")
+	eq(left(T.Clicked, 640), false, "and a Clicked after it")
+	eq(G.peek().draft, nil); eq(#sentCmds, sent + 1)
+	layerTeardown()
+end)
+
+-- too few corners: the double closes nothing and its release is as before
+test("layer: a double with two corners keeps the draft, and its release adds none", function()
+	local G = polyScene("C", { TRI[1], TRI[2] })
+	local T = api.gui.mouse.Event.Type
+	local sel = G.action().children[1]
+	sel.onProcessMouseEvent({ type = T.Pressed, button = 0, x = 600, y = 500 })
+	sel.onProcessMouseEvent({ type = T.DoubleClicked, button = 0, x = 600, y = 500 })
+	G.step(4)
+	sel.onProcessMouseEvent({ type = T.Released, button = 0, x = 600, y = 500 })
+	eq(G.peek().draft.n, 2)
+	G.click(600, 600); eq(G.peek().draft.n, 3)
 	layerTeardown()
 end)
 
@@ -3844,6 +3967,53 @@ test("css: every button 40 high, the rows 8 apart, the heading and the size line
 	end
 end)
 
+-- e2e: with the large text size the English words of the four uses were cut.
+-- Every use's button has room for its word, the four fill the row, and what
+-- was as wide as the window still is; the small size has no rule of its own
+test("css: with the larger text sizes the window widens so the four uses' words fit", function()
+	local env = loadContent("gui/easy_zoning/layer.css.lua")
+	local d, at, n = {}, {}, 0
+	env.require = function() return { makeAdder = function() return function(sel, st) n = n + 1; d[sel] = st; at[sel] = n end end } end
+	env.data()
+	-- the widest word, Commercial: Lato's advance width, 5.2 em
+	-- (Japanese 建設禁止 is 4 em)
+	local EM = 72.7 / 14
+	local function rule(font, sel)
+		local st = d[font .. sel]
+		truthy(st, font .. sel)
+		truthy(at[font .. sel] > at[sel], font .. sel .. " after the small one")
+		return st
+	end
+	for font, px in pairs({ ["!font-medium "] = 17, ["!font-large "] = 19 }) do
+		local use = rule(font, "ToggleButtonGroup!hummer-easy-zoning-uses ToggleButton").minSize
+		eq(use[2], 24, "as high as at small")
+		local outer = use[1] + 2 * 8
+		local need = 8 + 4 + 6 + 4 + EM * px + 8
+		truthy(outer >= need + 2, font .. "a use " .. outer .. " for " .. need)
+		local wide = rule(font, "Window!hummer-easy-zoning-window").size[1]
+		local inner = wide - 2 * 12
+		eq(4 * outer, inner, font .. "the four fill the row")
+		eq(rule(font, "Window!hummer-easy-zoning-window-beside-layer").size[1], wide)
+		eq(rule(font, "Window!hummer-easy-zoning-zone-window").margin[4], 80 + wide + 10)
+		eq(rule(font, "Window!hummer-easy-zoning-zone-window-beside-layer").margin[4], 510 + wide + 10)
+		eq(rule(font, "Window!hummer-easy-zoning-zone-window").margin[1], 64)
+		eq(rule(font, "Window!hummer-easy-zoning-zone-window-beside-layer").margin[1], 64)
+		eq(table.concat(rule(font, "Button!hummer-easy-zoning-auto").minSize, ","), inner .. ",24")
+		for _, l in ipairs({ "why", "waiting", "waiting-after-why" }) do
+			local st = rule(font, "TextView!hummer-easy-zoning-" .. l)
+			eq(st.size[1], inner); eq(st.maxSize[1], inner)
+		end
+		local hint = "R::Component!hummer-easy-zoning-legend R::Component!info-hint-comp"
+		eq(rule(font, hint).size[1], inner - 8); eq(d[font .. hint].maxSize[1], inner - 8)
+		local ht = hint .. " TextView!info-hint-text!icon"
+		eq(rule(font, ht).size[1], inner - 64); eq(d[font .. ht].maxSize[1], inner - 64)
+	end
+	for sel in pairs(d) do
+		eq(sel:find("!font-small", 1, true), nil, "small keeps the plain rules")
+		eq(sel:find("_", 1, true), nil, "no _ in " .. sel)
+	end
+end)
+
 -- the places layer.css.lua gives the windows' classes; only
 -- margin, gravity and size (vanilla 40464 layers.css.lua: the layer
 -- windows at {30, 0, 0, 80}, 420 wide). The zone window is right of the
@@ -3859,7 +4029,8 @@ test("css: the windows at the layer window's place or right of it; the zone wind
 	local d = env.data()
 	-- the panel's own rules (the next test) are not places
 	for sel in pairs(d) do
-		if sel:find("easy-zoning-auto", 1, true) or sel:find("info-hint", 1, true) or sel:find("swatch", 1, true) or sel:find("ToggleButtonGroup", 1, true) or sel:find("easy-zoning-toggle", 1, true) or sel:find("easy-zoning-heading", 1, true) or sel:find("easy-zoning-size", 1, true) or sel:find("easy-zoning-remove", 1, true) or sel:find("easy-zoning-why", 1, true) or sel:find("easy-zoning-waiting", 1, true) then d[sel] = nil end
+		-- the larger text sizes have a test of their own
+		if sel:find("!font-", 1, true) or sel:find("easy-zoning-auto", 1, true) or sel:find("info-hint", 1, true) or sel:find("swatch", 1, true) or sel:find("ToggleButtonGroup", 1, true) or sel:find("easy-zoning-toggle", 1, true) or sel:find("easy-zoning-heading", 1, true) or sel:find("easy-zoning-size", 1, true) or sel:find("easy-zoning-remove", 1, true) or sel:find("easy-zoning-why", 1, true) or sel:find("easy-zoning-waiting", 1, true) then d[sel] = nil end
 	end
 	local n = 0
 	for _ in pairs(d) do n = n + 1 end

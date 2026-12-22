@@ -4244,9 +4244,9 @@ test("controller: remove, select of a missing zone, a zone gone while editing; t
 end)
 
 -- the draw mode in the controller
-local function polyClicks(c, pts, reach, now)
+local function polyClicks(c, pts, reach)
 	local used, ev
-	for _, p in ipairs(pts) do used, ev = ctl.click(c, p, reach, nil, now) end
+	for _, p in ipairs(pts) do used, ev = ctl.click(c, p, reach) end
 	return used, ev
 end
 local SQUARE = { { 0, 0 }, { 100, 0 }, { 100, 100 }, { 0, 100 } }
@@ -4323,17 +4323,16 @@ test("controller: a polygon closes on its first point; drawing never selects a z
 	ctl.click(z, { 1050, 1020 }); eq(z.selected, nil); eq(z.mode, "draw"); eq(#z.draft.pts, 1)
 end)
 
-test("controller: a double-click closes; the click after the close is taken", function()
+test("controller: a double-click closes; the click after it draws", function()
 	local c = ctl.new(readersOf(fakeWorld()))
 	ctl.setMode(c, "R"); ctl.setShape(c, "poly")
 	-- the double's own clicks land on the last point: one point, then close
-	polyClicks(c, { { 0, 0 }, { 100, 0 }, { 100, 100 }, { 0, 100 }, { 0, 100 } }, 5, 1)
+	polyClicks(c, { { 0, 0 }, { 100, 0 }, { 100, 100 }, { 0, 100 }, { 0, 100 } }, 5)
 	eq(#c.draft.pts, 4, "the second click on the same point adds none")
-	local used, ev = ctl.double(c, { 0, 100 }, 5, 2)
+	local used, ev = ctl.double(c, { 0, 100 }, 5)
 	eq(used, true); eq(ev.name, E.addDrawn); eq(#ev.param.poly, 4); eq(c.draft, nil)
-	-- the release of the double comes after the close: taken, no new draft
-	eq(ctl.click(c, { 0, 100 }, 5, nil, 2 + ctl.CANCEL_STEPS), true); eq(c.draft, nil)
-	ctl.click(c, { 0, 100 }, 5, nil, 2 + ctl.CANCEL_STEPS + 1); eq(#c.draft.pts, 1, "later clicks draw")
+	-- the double's own release does not come here (the layer drops it, tests/run_game.lua)
+	eq(ctl.click(c, { 0, 100 }, 5), true); eq(#c.draft.pts, 1, "a new click draws at once")
 end)
 
 test("controller: a double-click with the last point near the one before drops it", function()
@@ -4373,7 +4372,7 @@ test("controller: a double-click keeps a real last corner near the one before", 
 	eq(#ev.param.poly, 5, "SAME_M refused the second click")
 	-- the double before its second click (early): five corners stay
 	c = drawn()
-	_, ev = ctl.double(c, { -3, 99 }, 5, nil, true)
+	_, ev = ctl.double(c, { -3, 99 }, 5, true)
 	eq(#ev.param.poly, 5, "the second click has not come")
 	-- the second click moved a little and added a point: that one goes
 	c = drawn()
@@ -4383,7 +4382,7 @@ test("controller: a double-click keeps a real last corner near the one before", 
 	-- a right-click after the double's point: the last is a real corner again
 	c = drawn()
 	ctl.click(c, { -3.5, 99.5 }, 5); ctl.right(c, { 0, 0 }, 5, 10); eq(#c.draft.pts, 5)
-	_, ev = ctl.double(c, { -3, 99 }, 5, 20)
+	_, ev = ctl.double(c, { -3, 99 }, 5)
 	eq(#ev.param.poly, 5, "after a pop nothing more goes")
 	-- 64 points: the second click refused as too_many keeps the 64th
 	c = ctl.new(readersOf(fakeWorld()))

@@ -12,7 +12,8 @@
 -- seen in a frame (docs/e2e.md).
 -- The zone window (zone_window.lua) sits right of the window, 10 apart as
 -- the window is from the layer windows: 510 = 80 + 420 + 10, 940 = 510 +
--- 420 + 10. Both are 420 wide so these places hold.
+-- 420 + 10. Both are 420 wide so these places hold; with the larger text
+-- sizes the window is wider and the zone window's lefts move (at the end).
 -- The legend's padding of both windows' content: vanilla's 12 of
 -- R::LayerLegendWrapper (layers.css.lua 121), on a Component of ours, as
 -- the windows wrapped in LayerLegendWrapper did not open [計測, 40464]. A class on
@@ -90,7 +91,9 @@ function data()
 	-- the hint (vanilla makeInfoHint) to the same right edge: vanilla's box
 	-- is 380 wide plus its padding 4 + 4 (content_card.css.lua 230), 8 px
 	-- short of the button's 396 [計測, an e2e frame: 12 px at 1.5]. The box
-	-- 396 - 8, its text by the same 8 (324 + 8); only inside our legend (both windows are 420)
+	-- 396 - 8, its text by the same 8 (324 + 8). The rule takes every hint
+	-- in our legend, the zone window's too, which stays 420 at every text
+	-- size: it holds as that window has no hint
 	a("R::Component!hummer-easy-zoning-legend R::Component!info-hint-comp", { size = { 388, -1 }, maxSize = { 388, -1 } })
 	a("R::Component!hummer-easy-zoning-legend R::Component!info-hint-comp TextView!info-hint-text!icon", { size = { 332, -1 }, maxSize = { 332, -1 } })
 	-- a use's colour beside its word, as game.color draws the zone (the
@@ -138,5 +141,34 @@ function data()
 		a("ToggleButton!hummer-easy-zoning-toggle!checked!disabled" .. st, { borderColor = none, backgroundColor1 = light })
 	end
 	a("ToggleButton!hummer-easy-zoning-toggle!disabled > FloatingLayout ImageView", { color = dark })
+	-- Wider with the game's larger text sizes (font_scaling.css.lua: body
+	-- 14, 17 and 19; the class sits on the root, as vanilla's own
+	-- "!font-large Window!map-editor-window"): at large the four English
+	-- uses were cut in the 420 (e2e [計測, 40464]). A use's button is 8 + the
+	-- swatch 4 + 6 + the row's 4 + the word + 8 = 30 + the word; Commercial,
+	-- the widest, is 88.3 at 17 and 98.7 at 19 (Lato, which matches the
+	-- frames), so 118.3 and 128.7. Four of 124 and of 132 make the rows'
+	-- width, so no button has to give way. Everything as wide as the
+	-- window follows it, and the zone window moves right by as much. The
+	-- small size keeps the rules above
+	for _, f in ipairs({ { "!font-medium ", 124 }, { "!font-large ", 132 } }) do
+		local font, use = f[1], f[2]
+		local inner = 4 * use
+		local wide = inner + 2 * 12
+		a(font .. "Window!hummer-easy-zoning-window", { size = { wide, -1 } })
+		a(font .. "Window!hummer-easy-zoning-window-beside-layer", { size = { wide, -1 } })
+		a(font .. "Window!hummer-easy-zoning-zone-window", { margin = { 64, 0, 0, 80 + wide + 10 } })
+		a(font .. "Window!hummer-easy-zoning-zone-window-beside-layer", { margin = { 64, 0, 0, 510 + wide + 10 } })
+		a(font .. "Button!hummer-easy-zoning-auto", { minSize = { inner, 24 } })
+		a(font .. "ToggleButtonGroup!hummer-easy-zoning-uses ToggleButton", { minSize = { use - 2 * 8, 24 } })
+		for _, l in ipairs({ "why", "waiting", "waiting-after-why" }) do
+			a(font .. "TextView!hummer-easy-zoning-" .. l, { size = { inner, -1 }, maxSize = { inner, -1 } })
+		end
+		-- the hint's box and text by the same steps as at small: 8 and 64 under
+		a(font .. "R::Component!hummer-easy-zoning-legend R::Component!info-hint-comp",
+			{ size = { inner - 8, -1 }, maxSize = { inner - 8, -1 } })
+		a(font .. "R::Component!hummer-easy-zoning-legend R::Component!info-hint-comp TextView!info-hint-text!icon",
+			{ size = { inner - 64, -1 }, maxSize = { inner - 64, -1 } })
+	end
 	return result
 end

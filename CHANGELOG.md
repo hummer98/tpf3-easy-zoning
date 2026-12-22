@@ -7,6 +7,14 @@ All notable changes to Easy Zoning are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-22
+
+### Fixed
+- Closing a polygon with a double-click no longer leaves a stray first point
+  of the next polygon there.
+- With the medium and large text sizes the window is wider, so Residential,
+  Commercial, Industrial and No building are no longer cut off.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

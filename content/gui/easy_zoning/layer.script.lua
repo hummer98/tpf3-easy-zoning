@@ -99,7 +99,9 @@ local function build()
 		open = false,
 		revision = nil,  -- the game script's revision last read
 		seqN = 0,
-		press = nil,     -- { x, y, button } of the last press
+		press = nil,     -- { x, y, button, spent } of the last press; spent: a double's own that closed a polygon
+		doubleAt = nil,  -- { x, y, step } of such a double when it came with no press open
+		cornerAt = nil,  -- { x, y } of the last left click when it closed a polygon on its first corner
 		clickTaken = false, -- the last left release was the tool's click: take its Clicked
 		shown = nil,     -- what the last panel build put on its buttons (probe's buttons)
 		mouse = nil,     -- { x, y } of the last mouse event
@@ -676,12 +678,26 @@ local function build()
 		end
 	end
 
+	-- the mouse event within a click's reach of at ({ x, y })
+	local function near(evt, at)
+		return math.abs(evt.x - at.x) <= CLICK_SLOP and math.abs(evt.y - at.y) <= CLICK_SLOP
+	end
+
+	local function hasPoly(c)
+		return c.mode == "draw" and c.draft ~= nil and c.draft.kind == "poly"
+	end
+
 	local function onMouse(evt)
 		local Type = api.gui.mouse.Event.Type
 		local c = S.ctl
 		S.mouse = { evt.x, evt.y }
 		if evt.type == Type.Pressed then
-			S.press = { x = evt.x, y = evt.y, button = evt.button }
+			-- the press of a double told before it, in the same step and
+			-- place: the double's own, not a new one (see DoubleClicked)
+			local d = S.doubleAt
+			S.doubleAt = nil
+			S.press = { x = evt.x, y = evt.y, button = evt.button,
+				spent = d ~= nil and evt.button == 0 and d.step == S.step and near(evt, d) }
 			S.clickTaken = false
 			if evt.button == 2 then
 				-- handled on Clicked; claiming it keeps the game's "back" off
@@ -731,19 +747,31 @@ local function build()
 			local press = S.press
 			S.press = nil
 			if evt.button ~= 0 then return false end
+			S.cornerAt = nil
+			-- the release of the double that closed a polygon: no corner of
+			-- the next one. Known by its press, not by the steps since the
+			-- close: a button is held for as long as the player likes (e2e:
+			-- a double-click 60 ms apart was too slow for one step), and the
+			-- next press is a new one. Released away from its press it ends a
+			-- drag of the map: the game's, as any other drag's
+			if press and press.spent then
+				S.clickTaken = near(evt, press)
+				return S.clickTaken
+			end
 			local p = world(evt.x, evt.y)
 			local took = false
 			if c.drag or controller.holding(c) then
 				-- a rectangle ends where it is released, however far it was dragged
-				took = handled(controller.click(c, p, nil, nil, S.step))
-			elseif press and press.button == 0
-				and math.abs(evt.x - press.x) <= CLICK_SLOP and math.abs(evt.y - press.y) <= CLICK_SLOP then
+				took = handled(controller.click(c, p))
+			elseif press and press.button == 0 and near(evt, press) then
 				-- the reaches let a click on the selected zone's point or edge keep it
 				-- in draw the reach closes a polygon on its first point
 				local grab = (c.mode == "edit" and reach(evt.x, evt.y, controller.HANDLE_PX))
 					or (c.mode == "draw" and reach(evt.x, evt.y, controller.CLOSE_PX)) or nil
 				local edge = c.mode == "edit" and reach(evt.x, evt.y, controller.EDGE_PX) or nil
-				took = handled(controller.click(c, p, grab, edge, S.step))
+				local drawing = hasPoly(c)
+				took = handled(controller.click(c, p, grab, edge))
+				if drawing and c.draft == nil then S.cornerAt = { x = evt.x, y = evt.y } end
 			end
 			-- the press went to the game (PASS_PRESS), so its Clicked may select a
 			-- tree or a building under the click; a click the tool took keeps it
@@ -764,7 +792,23 @@ local function build()
 			local px = c.mode == "draw" and controller.CLOSE_PX or controller.EDGE_PX
 			-- S.press still open: the double came on its second press, before
 			-- that click's release, so no point of the double's own is drawn yet
-			return handled(controller.double(c, p, reach(evt.x, evt.y, px), S.step, S.press ~= nil))
+			local drawing = hasPoly(c)
+			local took = handled(controller.double(c, p, reach(evt.x, evt.y, px), S.press ~= nil))
+			-- this double closed the polygon, or its first click did on the
+			-- first corner: its second click is spent. Any other double without
+			-- a draft (two quick clicks apart, a point just taken back) is a
+			-- click that draws. The release is still to come when the double
+			-- came on the press [計測, 40464], whichever of the two was told
+			-- first (not known)
+			if (drawing and c.draft == nil)
+				or (c.mode == "draw" and c.shape == "poly" and S.cornerAt and near(evt, S.cornerAt)) then
+				if S.press then
+					S.press.spent = true
+				else
+					S.doubleAt = { x = evt.x, y = evt.y, step = S.step }
+				end
+			end
+			return took
 		end
 		return false
 	end
@@ -1135,7 +1179,7 @@ local function build()
 		-- the classes of the heading and the size line give their gaps (layer.css.lua)
 		add(text(T("EZ_ADD"), "font-scale-body, hummer-easy-zoning-heading"))
 		add(useGroup(c, shown))
-		-- one row in the window's 420 (layer.css.lua). Clear only for N:
+		-- one row in the window's width (layer.css.lua). Clear only for N:
 		-- an R, C or I zone drawn clears nothing;
 		-- while it cannot be pressed its tooltip says why
 		local clearOn = controller.clearAllowed(c)

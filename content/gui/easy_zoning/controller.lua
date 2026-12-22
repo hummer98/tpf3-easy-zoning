@@ -134,7 +134,6 @@ function controller.new(read)
 		draft = nil,    -- draw: { kind = rect, p1, p2, held, angle } or { kind = poly, pts }
 		mouse = nil,    -- draw: the mouse on the terrain, nil off it (the draft's area)
 		closeReach = nil, -- draw: the last close reach the mouse came with (closable)
-		closedAt = nil, -- the step a polygon closed (the double's release that follows is taken)
 		drag = nil,     -- { i, from = {x, y}, p = {x, y}, rev }
 		why = nil,      -- the last refusal (local or the game's)
 		zones = {},     -- the game script's zones (state.zones)
@@ -291,13 +290,6 @@ end
 -- to the draft (and off the camera) until the release
 function controller.holding(c)
 	return type(c) == "table" and type(c.draft) == "table" and c.draft.held == true
-end
-
--- the step of a close and the click right after it: the double-click's
--- own release must not start the next polygon
-function controller.justClosed(c, now)
-	return now ~= nil and c.closedAt ~= nil and now >= c.closedAt
-		and now - c.closedAt <= controller.CANCEL_STEPS
 end
 
 -- selects a zone for editing (a click on it, or the probe's ui.select)
@@ -591,15 +583,15 @@ end
 
 -- close the polygon: the game gets it when input.drawnPoly takes it; a
 -- refusal keeps the draft, so the player can take points back
-local function closePoly(c, pts, now)
+local function closePoly(c, pts)
 	local poly, why = input.drawnPoly(pts)
 	if not poly then return refuse(c, why) end
-	c.draft, c.why, c.closedAt = nil, nil, now
+	c.draft, c.why = nil, nil
 	return true, drawnEvent(c, poly, "poly")
 end
 
-local function polyClick(c, q, reach, now)
-	if closesAt(c, q, reach) then return closePoly(c, c.draft.pts, now) end
+local function polyClick(c, q, reach)
+	if closesAt(c, q, reach) then return closePoly(c, c.draft.pts) end
 	local pts = c.draft and c.draft.pts or {}
 	if c.snap then
 		q = input.snap(q, call(c, "readNet", q[1], q[2], controller.SMALL_R), input.SNAP_M) or q
@@ -764,17 +756,16 @@ end
 -- A left click (press and release in one place, or the release of a
 -- drag). reach and edgeReach (metres, optional) are the handle and edge
 -- reaches at the mouse; in draw reach is the reach of the polygon's first
--- point (CLOSE_PX in metres). now is the step: the click right after a
--- polygon closed is the double's release, taken and dropped. Returns
+-- point (CLOSE_PX in metres). The release of a double that closed a
+-- polygon does not come here (layer: the press is spent). Returns
 -- consumed, event.
-function controller.click(c, p, reach, edgeReach, now)
+function controller.click(c, p, reach, edgeReach)
 	local q = game.pointOf(p)
 	if c.mode == "draw" then
-		if controller.justClosed(c, now) then return true, nil end
 		if c.shape == "rect" then return rectRelease(c, q) end
 		-- off the terrain a polygon's click adds nothing (and is no refusal)
 		if not q then return true, nil end
-		return polyClick(c, q, reach, now)
+		return polyClick(c, q, reach)
 	end
 	if c.mode == "edit" then
 		local d = c.drag
@@ -850,7 +841,7 @@ end
 -- second click made it. early: the double came before its second click's
 -- release (layer: the press still open), so the last point is the first
 -- click's, a real corner. Fewer than three send nothing.
-function controller.double(c, p, reach, now, early)
+function controller.double(c, p, reach, early)
 	if c.mode == "draw" then
 		local d = c.draft
 		if not (d and d.kind == "poly") then return true, nil end
@@ -860,7 +851,7 @@ function controller.double(c, p, reach, now, early)
 			d.added = false
 		end
 		if #d.pts < 3 then return true, nil end
-		return closePoly(c, d.pts, now)
+		return closePoly(c, d.pts)
 	end
 	if c.mode ~= "edit" then return false end
 	local q = game.pointOf(p)
