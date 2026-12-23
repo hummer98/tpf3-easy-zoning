@@ -56,7 +56,9 @@ The first time Easy Zoning runs in a game that has zones of those mods, it asks 
 
 **Can I add it to a game I am already playing?** Yes.
 
-Texts in English and Japanese. License: MIT. Source code: https://github.com/hummer98/tpf3-easy-zoning
+**Languages:** English, Japanese, German, Dutch, Polish, Russian, French, Spanish, Italian, Brazilian Portuguese, Korean, Simplified Chinese and Traditional Chinese; all but English and Japanese are machine translations. Please tell me if something reads wrong.
+
+License: MIT. Source code: https://github.com/hummer98/tpf3-easy-zoning
 
 ## 日本語: Easy Zoning
 
@@ -110,4 +112,6 @@ Texts in English and Japanese. License: MIT. Source code: https://github.com/hum
 
 **遊んでいる途中のゲームに入れられますか？** 入れられます。
 
-英語と日本語に対応。ライセンス：MIT。ソースコード：https://github.com/hummer98/tpf3-easy-zoning
+**対応する言語：** 英語・日本語・ドイツ語・オランダ語・ポーランド語・ロシア語・フランス語・スペイン語・イタリア語・ポルトガル語（ブラジル）・韓国語・中国語（簡体字・繁体字）。英語と日本語のほかは機械の訳です。おかしな所は知らせてください。
+
+ライセンス：MIT。ソースコード：https://github.com/hummer98/tpf3-easy-zoning

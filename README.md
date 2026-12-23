@@ -66,6 +66,10 @@ let time run and they are.
 - For the remote probe, the mod has read-only commands that report its
   state (see `docs/e2e.md`).
 - No dependencies.
+- Languages: English, Japanese, German, Dutch, Polish, Russian, French,
+  Spanish, Italian, Brazilian Portuguese, Korean, Simplified Chinese and
+  Traditional Chinese; all but English and Japanese are machine
+  translations. Please tell me if something reads wrong.
 
 ## Install
 
@@ -94,7 +98,7 @@ let time run and they are.
 | `mod.json` | modId and revision |
 | `VERSION` | The version (`MAJOR.MINOR.PATCH`); `mod.json`'s revision is MAJOR * 10000 + MINOR * 100 + PATCH |
 | `CHANGELOG.md` | Changes per version ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)); new ones go under `## [Unreleased]` |
-| `strings.json` | Texts (English and Japanese) |
+| `strings.json` | Texts, one block per language |
 | `_metadata/modinfo.json` | Name, summary and description for the game's mod list and the in-game mod.io upload |
 | `docs/modio_description.md` | Description for the mod.io web page |
 | `docs/e2e.md` | The automated in-game tests and what the probe can read (Japanese) |
@@ -152,6 +156,7 @@ the game's staging area for the in-game upload. Versions and releases:
 - 建設禁止の区域に面する道路には、町が区画を置かないようにする見えない道路の飾り（`easy_zoning_blocker`）を付けます。
 - リモートプローブのために、MOD の状態を読むだけの命令があります（`docs/e2e.md`）。
 - 必要な MOD はありません。
+- 対応する言語: 英語・日本語・ドイツ語・オランダ語・ポーランド語・ロシア語・フランス語・スペイン語・イタリア語・ポルトガル語（ブラジル）・韓国語・中国語（簡体字・繁体字）。英語と日本語のほかは機械の訳です。おかしな所は知らせてください。
 
 ### 導入
 

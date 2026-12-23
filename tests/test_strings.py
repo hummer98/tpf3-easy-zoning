@@ -1,15 +1,17 @@
 """Tests for strings.json and the mod.io texts:
 python3 -m unittest discover -s tests
 
-tests/run.lua checks the keys the Lua code asks for; these check what the
-two files agree on and what the published pages must say."""
+tests/run.lua checks the keys the Lua code asks for and tests/test_i18n.py
+the languages; these check what the files agree on and what the published
+pages must say."""
 import importlib.util
 import json
 import os
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LANGS = ["en", "ja"]
+LANGS = ["en", "ja", "de", "es", "fr", "it", "ko", "nl", "pl", "pt_BR", "ru",
+         "zh_CN", "zh_TW"]
 NAME = "Easy Zoning"
 
 
@@ -26,9 +28,9 @@ def read(*parts):
 class StringsTest(unittest.TestCase):
     def test_every_language_has_the_same_non_empty_keys(self):
         s = load_json("strings.json")
-        self.assertEqual(sorted(s), LANGS)
-        self.assertEqual(sorted(s["en"]), sorted(s["ja"]))
+        self.assertEqual(list(s), LANGS)
         for lang in LANGS:
+            self.assertEqual(sorted(s[lang]), sorted(s["en"]), lang)
             for key, value in s[lang].items():
                 self.assertIsInstance(value, str, "%s: %s" % (lang, key))
                 self.assertTrue(value.strip(), "%s: %s empty" % (lang, key))
@@ -75,6 +77,12 @@ class ModInfoTest(unittest.TestCase):
                       self.page)
         self.assertIn("**遊んでいる途中のゲームに入れられますか？** "
                       "入れられます。", self.page)
+
+    def test_the_pages_say_which_texts_are_machine_translated(self):
+        for text in (self.page, read("README.md")):
+            self.assertIn("all but English and Japanese are machine "
+                          "translations", " ".join(text.split()))
+            self.assertIn("英語と日本語のほかは機械の訳です", text)
 
     def test_paused_time_is_the_first_faq_in_both_languages(self):
         # the most likely misreading: nothing is removed while paused

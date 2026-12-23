@@ -1817,7 +1817,7 @@ test("layer: the button opens the window; the junction tool, N, rows, a zone sel
 		end
 		local why = line(panel, "EZ_WHY_TOWN_HAS_ZONE")
 		truthy(why, "the reason in the box")
-		eq(why.meta.class, "negative, hummer-easy-zoning-why", "the reason's gap")
+		eq(why.meta.class, "font-scale-body, negative, hummer-easy-zoning-why", "grows with the text size, the gap")
 		eq(line(panel, "EZ_WAITING"), nil, "none waiting yet")
 		G.gs.wait = { ["1-2"] = { key = "1-2" } }
 		R.timers[#R.timers]()

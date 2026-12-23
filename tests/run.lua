@@ -6223,8 +6223,15 @@ local function stringsText()
 	local text = fh:read("*a"); fh:close()
 	return text
 end
+-- the game's languages, each with a block in strings.json (their keys and
+-- fields against English: tests/test_i18n.py)
+local LANGUAGES = 13
+-- the ja block alone: other languages follow it
+local function jaBlock(text)
+	return (assert(text:match('\n\t"ja": (%b{})')))
+end
 
-test("strings: every key the window shows is in English and Japanese, with its fields; no 足す or 置く", function()
+test("strings: every key the window shows is in every language, with its fields; no 足す or 置く", function()
 	local text = stringsText()
 	local keys = { ctl.WHY_OTHER, ctl.WHY_TOWN_ANON, "EZ_CLEAR", "EZ_CLEAR_ONLY_N", "EZ_ZONE_TITLE", "EZ_USE_N",
 		"EZ_WAITING", "EZ_SIZE", "EZ_ADD", "EZ_ADD_AUTO", "EZ_SNAP", "EZ_REMOVE",
@@ -6234,12 +6241,12 @@ test("strings: every key the window shows is in English and Japanese, with its f
 	end
 	for _, k in ipairs(keys) do
 		local _, n = text:gsub('"' .. k .. '"', "")
-		eq(n, 2, k .. " in en and ja")
+		eq(n, LANGUAGES, k .. " in every language")
 	end
 	for _, f in ipairs({ { "EZ_WHY_TOWN_HAS_ZONE", "{town}" }, { "EZ_WAITING", "{n}" }, { "EZ_SIZE", "{r}" },
 			{ "EZ_ZONE_TITLE", "{id}" } }) do
 		local _, n = text:gsub('"' .. f[1] .. '": "[^"]*' .. f[2]:gsub("[{}]", "%%%0"), "")
-		eq(n, 2, f[1] .. " has " .. f[2] .. " in both")
+		eq(n, LANGUAGES, f[1] .. " has " .. f[2] .. " in every language")
 	end
 	-- the clear toggle's two tooltips: what it does, and why
 	-- it cannot be pressed while R, C or I is drawn. The removal runs only
@@ -6819,7 +6826,7 @@ test("text: the goal's sentence, two lines, the lost line, missing keys", functi
 	for _, k in ipairs({ "EZ_MIG_TITLE", "EZ_MIG_ADD", "EZ_MIG_SKIP" }) do
 		local n = 0
 		for _ in s:gmatch('"' .. k .. '"') do n = n + 1 end
-		eq(n, 2, k .. " in en and ja")
+		eq(n, LANGUAGES, k .. " in every language")
 	end
 end)
 
@@ -7541,7 +7548,7 @@ test("strings: every ja hint breaks at given places, each line within 17 charact
 	end
 	-- every EZ_HINT_* of the ja block, not only the ones listed: a new hint
 	-- must come with its breaks
-	local ja = text:sub((assert(text:find('"ja": {', 1, true))))
+	local ja = jaBlock(text)
 	local seen = 0
 	for k, v in ja:gmatch('"(EZ_HINT_[%u_]+)": "(.-)"') do
 		seen = seen + 1
@@ -7568,7 +7575,7 @@ end)
 test("strings: the ja town_has_zone reason breaks once at the sentence end, 2nd line within 20 characters", function()
 	local fh = assert(io.open(root .. "/strings.json"))
 	local text = fh:read("*a"); fh:close()
-	local ja = text:sub((assert(text:find('"ja": {', 1, true))))
+	local ja = jaBlock(text)
 	local want = {
 		EZ_WHY_TOWN_HAS_ZONE = "この町（{town}）にはもう区域があります。\\n作り直すには、先に削除してください。",
 		EZ_WHY_TOWN_HAS_ZONE_ANON = "この町にはもう区域があります。\\n作り直すには、先に削除してください。",

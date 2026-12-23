@@ -23,7 +23,7 @@ local world = require "hummer_easy_zoning::/easy_zoning/world.lua"
 local controller = {}
 
 -- the refusals the window explains; any other why shows EZ_WHY_OTHER.
--- The keys are strings.json's (English and Japanese there).
+-- The keys are strings.json's (every language is there).
 controller.WHY = {
 	not_junction = "EZ_WHY_NOT_JUNCTION",
 	no_node = "EZ_WHY_NO_NODE",

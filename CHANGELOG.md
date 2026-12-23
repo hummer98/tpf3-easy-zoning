@@ -7,6 +7,18 @@ All notable changes to Easy Zoning are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-24
+
+### Added
+- Texts in German, Dutch, Polish, Russian, French, Spanish, Italian, Brazilian
+  Portuguese, Korean, Simplified Chinese and Traditional Chinese, beside
+  English and Japanese. They are machine translations: please report what
+  reads wrong.
+
+### Fixed
+- The red line that says why something could not be done now grows with the
+  medium and large text sizes, as the other texts do.
+
 ## [0.1.2] - 2026-12-23
 
 ### Changed

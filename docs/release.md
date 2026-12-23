@@ -95,6 +95,7 @@ python3 tools/release.py --github-only        # HEAD のタグの書き出し・
 ## 更新（0.1.1 など）
 
 1. 変更をコミットするときに、`CHANGELOG.md` の `## [Unreleased]` に書いておく。
+   - ゲームの更新でフォントが変わると、`tests/test_i18n.py` の字の表の点検が落ちる。`python3 tools/font_tables.py` で `tests/fixtures/font_tables.json` を作り直し、もう一度テストを回してコミットする。
 2. 開発用の clone で出す。
    ```sh
    python3 tools/release.py patch --dry-run

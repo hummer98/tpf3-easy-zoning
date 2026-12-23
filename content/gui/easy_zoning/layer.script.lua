@@ -1200,7 +1200,7 @@ local function build()
 		-- class on makeInfoHint's part kept the window from opening
 		-- (layer.css.lua). The waiting line sits closer under a reason, the
 		-- two read as one pair of state lines
-		if why then add(text(controller.fill(T(why), whyVals), "negative, hummer-easy-zoning-why")) end
+		if why then add(text(controller.fill(T(why), whyVals), "font-scale-body, negative, hummer-easy-zoning-why")) end
 		-- shown only while some wait
 		if S.waiting > 0 then
 			add(text(controller.fill(T("EZ_WAITING"), { n = S.waiting }),
