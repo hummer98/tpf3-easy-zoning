@@ -39,8 +39,10 @@ I owe a lot to [Town Zoning](https://mod.io/g/transportfever3/m/town-zoning) and
 
 **What the zones do:**
 
-- In R, C and I zones, buildings of the wrong use are removed while under construction. Finished buildings stay.
-- In an N zone, buildings that start to go up are cancelled. When you draw an N zone you can also choose to remove the lots in it, finished buildings on them included (off by default): the streets along it are rebuilt without lots. Streets with vehicles on them wait their turn, and the window shows how many streets are waiting. Tram tracks are never removed.
+- In R, C and I zones, buildings of the wrong use built after the zone was made are removed, finished ones too.
+- In an N zone, all buildings built after the zone was made are removed, finished ones too.
+- This includes buildings under construction when you draw the zone. Finished buildings from before the zone was made, or last changed, stay until the town rebuilds them.
+- When you draw an N zone you can also choose to remove the lots in it, finished buildings on them included (off by default): the streets along it are rebuilt without lots. Streets with vehicles on them wait their turn, and the window shows how many streets are waiting. Tram tracks are never removed.
 
 ### Coming from Town Zoning or Smart Zoning
 
@@ -48,7 +50,7 @@ The first time Easy Zoning runs in a game that has zones of those mods, it asks 
 
 ### FAQ
 
-**Nothing is removed. Is it broken?** Removal happens only while time is running. While the game is paused, buildings in no-build zones and buildings of the wrong use are not removed; let time run and they are.
+**Nothing is removed. Is it broken?** Removal happens only while time is running, and can take about half a minute. While the game is paused, buildings in no-build zones and buildings of the wrong use are not removed; let time run and they are.
 
 **Can I change a zone's type?** No. Delete the zone and draw a new one.
 
@@ -91,8 +93,10 @@ Texts in English and Japanese. License: MIT. Source code: https://github.com/hum
 
 **区域の働き：**
 
-- 住宅・商業・工業の区域では、用途に合わない建物を建設中に撤去します。建ち終わった建物は残ります。
-- 建設禁止の区域では、建ち始めた建物を取り消します。建設禁止の区域を描くときに、区域の中の区画を、建ち終わった建物ごと消すことも選べます（初期設定は切）。面する道路を区画なしで作り直します。車両が上にいる道路は順番を待ち、ウィンドウに作り直し待ちの本数が出ます。トラムの線路は消しません。
+- 住宅・商業・工業の区域では、区域を作った後に建った、用途に合わない建物を撤去します。完成した建物も撤去します。
+- 建設禁止の区域では、区域を作った後に建った建物をすべて撤去します。完成した建物も撤去します。
+- 区域を描いたときに工事中だった建物も対象です。区域を作る前（形を変えたときは、変える前）に完成していた建物は、町が建て替えるまで残ります。
+- 建設禁止の区域を描くときに、区域の中の区画を、建ち終わった建物ごと消すことも選べます（初期設定は切）。面する道路を区画なしで作り直します。車両が上にいる道路は順番を待ち、ウィンドウに作り直し待ちの本数が出ます。トラムの線路は消しません。
 
 ### Town Zoning・Smart Zoning からの移行
 
@@ -100,7 +104,7 @@ Texts in English and Japanese. License: MIT. Source code: https://github.com/hum
 
 ### よくある質問
 
-**撤去されません。壊れていますか？** 撤去は時間が進んでいる間だけ動きます。一時停止中は、建設禁止の区域の建物も、用途に合わない建物も撤去されません。時間を進めると撤去されます。
+**撤去されません。壊れていますか？** 撤去は時間が進んでいる間だけ動き、30 秒ほどかかることがあります。一時停止中は、建設禁止の区域の建物も、用途に合わない建物も撤去されません。時間を進めると撤去されます。
 
 **区域の種類を変えられますか？** 変えられません。区域を削除して、描き直してください。
 

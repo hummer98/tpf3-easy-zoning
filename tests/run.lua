@@ -1735,6 +1735,57 @@ test("game: addN, edits with recount, remove; unknown events and bad params", fu
 	eq(game.handle(s, E.move, { id = aid, i = 1, p = { 1, 1 }, snap = true }, w).snap ~= nil, true)
 end)
 
+-- VM instructions fn runs, in thousands (the JIT off, or its compiled code
+-- would not be counted): the work done, without a clock
+local function thousandInstructions(fn)
+	local n = 0
+	jit.off(); jit.flush()
+	debug.sethook(function() n = n + 1 end, "", 1000)
+	local ok, err = pcall(fn)
+	debug.sethook()
+	jit.on()
+	if not ok then error(err, 0) end
+	return n
+end
+
+test("game: a sweep queues the streets in time with their number, in the same order, due times and once each", function()
+	-- three clear N zones whose circles hold the same streets: each street
+	-- comes three times, the queue takes it once
+	local function sweepOf(count)
+		local s, w = zones.newState(), fakeWorld()
+		for k = 0, 2 do zones.addN(s, input.rect({ 300 * k, 0 }, { 300 * k + 100, 100 }), true) end
+		for e = 1, count do w.edgesInCircle[e] = 100000 - e end
+		return s, w
+	end
+	local work = {}
+	for _, count in ipairs({ 1000, 5000 }) do
+		local s, w = sweepOf(count)
+		work[#work + 1] = thousandInstructions(function() game.sweep(s, w) end)
+		eq(#s.queue, count)
+	end
+	truthy(work[2] <= work[1] * 7, "5 times the streets: " .. work[1] .. " and " .. work[2] .. " thousand instructions")
+	-- the queue is what the one by one way makes: what waits already keeps
+	-- its place and its due time
+	local s, w = sweepOf(50)
+	s.t = 20
+	s.queue = { { e = 99990, at = 25 }, { e = 7, at = 3 }, { e = 99999, at = 0 } }
+	local want = zones.newState()
+	want.t, want.queue = 20, { { e = 99990, at = 25 }, { e = 7, at = 3 }, { e = 99999, at = 0 } }
+	for _ = 1, 3 do for _, e in ipairs(w.edgesInCircle) do zones.enqueue(want, e, 20) end end
+	eq(game.sweep(s, w), true)
+	eq(#s.queue, #want.queue)
+	for i, q in ipairs(want.queue) do eq(s.queue[i].e, q.e, "place " .. i); eq(s.queue[i].at, q.at, "due " .. i) end
+	-- and nothing of the look-up stays in the state
+	for k, q in pairs(s.queue) do
+		eq(type(k), "number")
+		for f in pairs(q) do truthy(f == "e" or f == "at", "a field more: " .. tostring(f)) end
+	end
+	eq(zones.dequeue(s), 7, "the first one due")
+	eq(zones.dequeue(s), 99999)
+	-- taken off, then found by a sweep again: queued again
+	truthy(zones.enqueue(s, 99999, 20))
+end)
+
 test("game: the watch removes buildings being built, a few at a time, once", function()
 	local s, w = zones.newState(), fakeWorld()
 	game.handle(s, E.addN, { p1 = { 0, 0 }, p2 = { 200, 200 } }, w)
@@ -1806,7 +1857,7 @@ test("game: the watch and its resend use the game time of the same read", functi
 	w.clock = function() return { gameTime = gt } end
 	game.update(s, 1, w)
 	eq(nows[#nows], 100000, "the building age is compared with gameTime (ms)")
-	eq(#w.removed, 1); eq(s.sent["101"], 100)
+	eq(#w.removed, 1); eq(s.sent["101@-"], 100)
 	-- the building is still there: not sent again until RESEND_AFTER s of game time
 	gt = gt + (game.RESEND_AFTER - 1) * 1000
 	game.update(s, 100, w) -- a dt far off: the game time decides
@@ -2199,7 +2250,8 @@ test("game: the watch's read-out: time, buildings, zones; a slow look logged now
 	game.watch(s, w, 0)
 	eq(s.watchStat.ms, nil)
 	-- the dump carries it for the probe
-	eq(game.dumpView(s).watch, s.watchStat)
+	local dv = game.dumpView(s).watch
+	for k, v in pairs(s.watchStat) do eq(dv[k], v, k) end
 	-- a save with a read-out or round not of the shape written: dropped
 	local saved = zones.newState()
 	saved.watchStat, saved.watchRound, saved.watchTop = "x", { 1, 2 }, "y"
@@ -2270,7 +2322,7 @@ test("game: s.sent missing, empty, bad or old: the watch goes on and forgets the
 	local old = zones.newState(); old.sent = nil
 	eq(type(zones.load(old).sent), "table")
 	s.sent = nil
-	eq(game.watch(s, w), 1, "no s.sent: sent"); eq(type(s.sent), "table"); eq(s.sent["101"], s.t)
+	eq(game.watch(s, w), 1, "no s.sent: sent"); eq(type(s.sent), "table"); eq(s.sent["101@-"], s.t)
 	-- empty: sent
 	s.sent = {}
 	eq(game.watch(s, w), 1, "an empty s.sent: sent")
@@ -2280,13 +2332,13 @@ test("game: s.sent missing, empty, bad or old: the watch goes on and forgets the
 	-- a building gone since its send: its entry goes after RESEND_AFTER,
 	-- and an entry that is not a time goes at once
 	w.buildings = {}
-	s.sent = { ["101"] = s.t, ["102"] = s.t - 1, bad = "y" }
+	s.sent = { ["101@-"] = s.t, ["102@-"] = s.t - 1, bad = "y" }
 	eq(game.watch(s, w), 0)
 	eq(s.sent.bad, nil, "a value that is not a time is dropped")
-	eq(s.sent["101"], s.t, "kept within RESEND_AFTER")
+	eq(s.sent["101@-"], s.t, "kept within RESEND_AFTER")
 	s.t = s.t + game.RESEND_AFTER - 1
 	game.watch(s, w)
-	eq(s.sent["102"], nil, "gone at RESEND_AFTER"); truthy(s.sent["101"], "still kept")
+	eq(s.sent["102@-"], nil, "gone at RESEND_AFTER"); truthy(s.sent["101@-"], "still kept")
 	s.t = s.t + 1
 	game.watch(s, w)
 	eq(next(s.sent), nil, "the gone building forgotten")
@@ -2299,7 +2351,7 @@ test("game: the sends are forgotten once the last zone is removed", function()
 	game.handle(s, E.addN, { p1 = { 0, 0 }, p2 = { 200, 200 } }, w)
 	w.buildings[1] = { entity = 101, x = 20, y = 50, use = "R", site = true }
 	game.update(s, 1, w)
-	eq(#w.removed, 1); eq(s.sent["101"], s.t, "sent through update")
+	eq(#w.removed, 1); eq(s.sent["101@-"], s.t, "sent through update")
 	game.handle(s, E.remove, { id = s.zones[1].id }, w)
 	eq(#s.zones, 0)
 	game.update(s, 0.2, w)
@@ -2312,7 +2364,7 @@ test("game: the sends are forgotten once the last zone is removed", function()
 	game.handle(s, E.addN, { p1 = { 0, 0 }, p2 = { 200, 200 } }, w)
 	s.nextWatch = 0
 	game.update(s, 0.2, w)
-	eq(#w.removed, 2); truthy(s.sent["101"], "kept while a zone is there")
+	eq(#w.removed, 2); truthy(s.sent["101@-"], "kept while a zone is there")
 end)
 
 -- a deep copy of a state: the engine may hand an update an older copy of
@@ -2348,7 +2400,7 @@ test("game: stats.sends counts the sends, the ones held by s.sent and a second s
 	eq(c.sent, 0); eq(c.held, 0); eq(c.again, 0)
 	eq(game.watch(s, w), 1)
 	eq(c.sent, 1); eq(c.held, 0); eq(c.again, 0, "a first send is not again")
-	eq(s.sentOnce["101"].t, s.t); eq(s.sentOnce["101"].x, 20); eq(s.sentOnce["101"].y, 50)
+	eq(s.sentOnce["101@-"].t, s.t); eq(s.sentOnce["101@-"].x, 20); eq(s.sentOnce["101@-"].y, 50)
 	-- one line per removal, with this Lua state's mark
 	eq(#lines, 1)
 	truthy(found(lines[1], "[EasyZoning] removal sent: entity 101") and found(lines[1], game.mine.mark))
@@ -2377,7 +2429,7 @@ test("game: stats.sends counts the sends, the ones held by s.sent and a second s
 	w.removeBuilding = function() return false end
 	w.buildings = { { entity = 103, x = 40, y = 70, use = "R", site = true } }
 	game.watch(s, w)
-	eq(c.sent, 3); eq(c.again, 1); eq(s.sentOnce["103"], nil, "removeBuilding false: not sent, not remembered")
+	eq(c.sent, 3); eq(c.again, 1); eq(s.sentOnce["103@-"], nil, "removeBuilding false: not sent, not remembered")
 	eq(#lines, 3, "refused: not logged"); eq(game.mine.sent, 3)
 	-- a site the zone keeps (an N zone keeps nothing, so: not a site) is not held
 	w.buildings = { { entity = 101, x = 20, y = 50, use = "R" } }
@@ -2453,7 +2505,7 @@ test("game: an entity id given again to another building is no second send", fun
 	s.t = s.t + game.RESEND_AFTER
 	eq(game.watch(s, w), 1)
 	eq(c.sent, 2); eq(c.again, 0, "another place: another building"); eq(game.mine.again, 0)
-	eq(s.sentOnce["101"].x, 120); eq(s.sentOnce["101"].built, 9000)
+	eq(s.sentOnce["101@9000"].x, 120); eq(s.sentOnce["101@9000"].built, 9000)
 	-- the same lot built again (another timeBuilt): no second send either
 	w.buildings[1] = { entity = 101, x = 120, y = 150, built = 20000, use = "R", site = true }
 	s.t = s.t + game.RESEND_AFTER
@@ -2484,15 +2536,15 @@ test("game: sentOnce and this Lua state's own record forget after SENT_REMEMBER"
 	game.watch(s, w)
 	-- the building gone: sentOnce keeps it until SENT_REMEMBER, then forgets
 	w.buildings = {}
-	local at = s.sentOnce["101"].t
+	local at = s.sentOnce["101@-"].t
 	s.t = at + game.SENT_REMEMBER - 1
 	game.watch(s, w)
-	eq(s.sentOnce["101"].t, at, "kept within SENT_REMEMBER")
-	truthy(game.mine.seen["101"])
+	eq(s.sentOnce["101@-"].t, at, "kept within SENT_REMEMBER")
+	truthy(game.mine.seen["101@-"])
 	s.t = at + game.SENT_REMEMBER
 	game.watch(s, w)
-	eq(s.sentOnce["101"], nil, "forgotten at SENT_REMEMBER")
-	eq(game.mine.seen["101"], nil, "the module's record too")
+	eq(s.sentOnce["101@-"], nil, "forgotten at SENT_REMEMBER")
+	eq(game.mine.seen["101@-"], nil, "the module's record too")
 	-- a building that comes back after that is a first send again
 	w.buildings[1] = { entity = 101, x = 20, y = 50, use = "R", site = true }
 	game.watch(s, w)
@@ -2522,9 +2574,9 @@ test("game: sentOnce, watchLocal and stats.sends missing, bad or from an old sav
 	eq(s.stats.sends.sent, 1); eq(s.stats.sends.again, 1); eq(s.stats.sends.held, 0)
 	-- an entry that is not a record (a bad one, or a time from before the
 	-- records) goes at once
-	s.sentOnce.bad = "z"; s.sentOnce["7"] = s.t
+	s.sentOnce.bad = "z"; s.sentOnce["7@-"] = s.t
 	game.watch(s, w)
-	eq(s.sentOnce.bad, nil); eq(s.sentOnce["7"], nil)
+	eq(s.sentOnce.bad, nil); eq(s.sentOnce["7@-"], nil)
 end)
 
 test("game: watchLocal keeps WATCH_LOCAL_KEEP Lua states, the newest", function()
@@ -2605,7 +2657,7 @@ test("game: sentOnce is emptied with s.sent once the last zone is removed", func
 	game.handle(s, E.addN, { p1 = { 0, 0 }, p2 = { 200, 200 } }, w)
 	w.buildings[1] = { entity = 101, x = 20, y = 50, use = "R", site = true }
 	game.update(s, 1, w)
-	truthy(s.sentOnce["101"])
+	truthy(s.sentOnce["101@-"])
 	game.handle(s, E.remove, { id = s.zones[1].id }, w)
 	game.update(s, 0.2, w)
 	eq(next(s.sentOnce), nil, "no zone: sentOnce empty")
@@ -2620,6 +2672,1116 @@ test("game: sentOnce is emptied with s.sent once the last zone is removed", func
 	s.nextWatch = 0
 	game.update(s, 0.2, w)
 	eq(s.stats.sends.sent, 2); eq(s.stats.sends.again, 0); eq(game.mine.again, 0)
+end)
+
+------------------------------------------------------------------------
+-- 14b: the watch town by town (patrol.lua)
+------------------------------------------------------------------------
+
+local patrol = require(P .. "patrol.lua")
+
+-- A world with towns and a game time, for the watch town by town. A
+-- building is { entity, x, y, use, built (ms), town, scaffold (ms it has
+-- one) }; whether it is a site follows from w.now. w.n counts the reads.
+-- A removal takes the building away at once, unless it is stuck or the
+-- engine refuses it (refuse).
+local T0 = 100000
+local function townWorld()
+	local w = fakeWorld()
+	w.buildings, w.now = {}, T0
+	w.n = { map = 0, scans = 0, scanned = 0, reads = 0, circles = 0, listed = 0 }
+	w.scanLog, w.sends, w.circleLog = {}, {}, {}
+	local function byId(e)
+		for _, b in ipairs(w.buildings) do if b.entity == e then return b end end
+		return nil
+	end
+	w.byId = byId
+	local nextE = 1000
+	function w.add(x, y, use, built, opt)
+		opt = opt or {}
+		nextE = nextE + 1
+		local b = { entity = opt.entity or nextE, x = x, y = y, use = use, built = built or w.now,
+			town = opt.town or 7, scaffold = opt.scaffold or 10000 }
+		w.buildings[#w.buildings + 1] = b
+		return b
+	end
+	function w.gone(b)
+		for k, o in ipairs(w.buildings) do if o == b then table.remove(w.buildings, k); return end end
+	end
+	local function site(b) return w.now < b.built + b.scaffold end
+	local function near(b, x, y, r) return (b.x - x) ^ 2 + (b.y - y) ^ 2 <= r * r end
+	w.clock = function() return { gameTime = w.now } end
+	w.gameTime = function() local c = w.clock(); return c and c.gameTime end
+	w.townMap = function()
+		w.n.map = w.n.map + 1
+		local m, n = {}, 0
+		for _, b in ipairs(w.buildings) do
+			local k = tostring(b.town)
+			if not m[k] then m[k] = {}; n = n + 1 end
+			m[k][#m[k] + 1] = b.entity
+		end
+		return m, n
+	end
+	w.scanBuilt = function(list, from)
+		w.n.scans = w.n.scans + 1
+		local out = { n = 0, read = 0, hits = {} }
+		for _, e in ipairs(list) do
+			local b = byId(e)
+			out.n, w.n.scanned = out.n + 1, w.n.scanned + 1
+			w.scanLog[#w.scanLog + 1] = { town = b.town, at = w.now }
+			if not w.noBuilt then
+				out.read = out.read + 1
+				if b.built > 0 and b.built <= (w.now or 0) and (not out.newest or b.built > out.newest) then out.newest = b.built end
+				if b.built >= from then out.hits[#out.hits + 1] = { b.entity, b.built } end
+			end
+		end
+		return out
+	end
+	w.townsIn = function(x, y, r)
+		w.n.circles = w.n.circles + 1
+		w.circleLog[#w.circleLog + 1] = w.now
+		local set, n = {}, 0
+		for _, b in ipairs(w.buildings) do
+			if near(b, x, y, r) then n = n + 1; set[tostring(b.town)] = true end
+		end
+		w.n.listed = w.n.listed + n
+		return set, n, n
+	end
+	w.inCircle = function(x, y, r, name)
+		if name ~= "TOWN_BUILDING" then return w.edgesInCircle, true end
+		local out = {}
+		for _, b in ipairs(w.buildings) do if near(b, x, y, r) then out[#out + 1] = b.entity end end
+		return out, true
+	end
+	w.builtAt = function(e)
+		local b = byId(e)
+		if not b then return nil, "gone" end
+		return b.built
+	end
+	w.readBuilding = function(e)
+		w.n.reads = w.n.reads + 1
+		local b = byId(e)
+		if not b or b.unreadable then return nil end
+		return { entity = e, x = b.x, y = b.y, use = b.use, built = b.built, town = b.town, site = site(b) }
+	end
+	w.readSites = function(x, y, r)
+		w.n.circles = w.n.circles + 1
+		w.siteCircles[#w.siteCircles + 1] = w.now
+		local out, unread = {}, {}
+		for _, b in ipairs(w.buildings) do
+			if near(b, x, y, r) and site(b) then
+				local v = w.readBuilding(b.entity)
+				if v then out[#out + 1] = v else unread[#unread + 1] = b.entity end
+			end
+		end
+		return out, #out + #unread, { unread = unread }
+	end
+	w.removeBuilding = function(b)
+		if w.refuse then return false end
+		w.sends[#w.sends + 1] = { e = b.entity, at = w.now, built = b.built }
+		local o = byId(b.entity)
+		if o and not o.stuck then w.gone(o) end
+		return true
+	end
+	-- runs sec seconds of updates; each (optional) before every update
+	function w.run(s, sec, each, step)
+		step = step or 0.2
+		for _ = 1, math.floor(sec / step + 0.5) do
+			if w.now then w.now = w.now + step * 1000 end
+			if each then s = each(s) or s end
+			game.update(s, step, w)
+		end
+		return s
+	end
+	function w.sentIds()
+		local ids = {}
+		for _, r in ipairs(w.sends) do ids[#ids + 1] = r.e end
+		table.sort(ids)
+		return table.concat(ids, ",")
+	end
+	return w
+end
+
+local function box(x0, y0, x1, y1) return { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } } end
+local function drawn(s, w, use, x0, y0, x1, y1)
+	local last = game.handle(s, E.addDrawn, { use = use, poly = box(x0, y0, x1, y1) }, w)
+	eq(last.ok, true, last.why)
+	return zones.find(s, last.id)
+end
+
+test("patrol: a town is looked at once after its turn, its buildings not read between; the map once in 6 s for any number of towns", function()
+	for _, count in ipairs({ 1, 40 }) do
+		local s, w = zones.newState(), townWorld()
+		drawn(s, w, "R", 0, 0, 2000, 200)
+		for t = 1, count do w.add(40 * t, 50, "R", 48000 + 600 * (t - 1), { town = t }) end
+		w.run(s, 60)
+		w.scanLog, w.n.map = {}, 0
+		local from = w.now
+		w.run(s, 240)
+		truthy(w.n.map <= 240 / patrol.TOWN_EVERY + 1, count .. " towns: the map taken " .. w.n.map)
+		local per = {}
+		for _, r in ipairs(w.scanLog) do
+			per[r.town] = (per[r.town] or 0) + 1
+			local after = (r.at - 48000 - 600 * (r.town - 1)) % patrol.CYCLE
+			truthy(after >= 1000 and after <= 1000 + patrol.LAG + patrol.TOWN_EVERY * 1000,
+				"town " .. r.town .. " looked at " .. after .. " ms after its turn")
+		end
+		for t = 1, count do eq(per[t], 10, "town " .. t .. " from " .. from) end
+	end
+end)
+
+test("patrol: a wrong use begun after the zone goes though finished before the look; from before it stays", function()
+	local s, w = zones.newState(), townWorld()
+	local old = w.add(50, 50, "C", 90000, { scaffold = 0 })
+	w.add(60, 50, "R", 48000)
+	local outside = w.add(400, 50, "C", 91000, { scaffold = 0 })
+	local z = drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 10)
+	local late = w.add(70, 50, "C", w.now, { scaffold = 200 })
+	local right = w.add(80, 50, "R", w.now, { scaffold = 200 })
+	w.run(s, 40)
+	eq(w.sentIds(), tostring(late.entity))
+	eq(s.stats.removedByWhy.wrong_use, 1)
+	-- a point moved over a building that was there: it stays
+	local r = game.handle(s, E.move, { id = z.id, i = 3, p = { 500, 200 } }, w)
+	eq(r.ok, true)
+	game.handle(s, E.move, { id = z.id, i = 2, p = { 500, 0 } }, w)
+	w.run(s, 60)
+	eq(#w.sends, 1, "the ones from before stay")
+	truthy(w.byId(old.entity) and w.byId(outside.entity) and w.byId(right.entity))
+	-- an N zone the same way
+	drawn(s, w, "N", 0, 0, 200, 200)
+	w.run(s, 60)
+	eq(#w.sends, 1, "nothing finished before the N zone goes")
+	local n = w.add(90, 50, "R", w.now, { scaffold = 0 })
+	w.run(s, 40)
+	eq(w.sends[2].e, n.entity); eq(#w.sends, 2)
+	-- a zone drawn over one finished since the town's last look: from before
+	-- the zone all the same
+	local f = w.add(90, 350, "C", w.now, { scaffold = 200 })
+	w.run(s, 1)
+	drawn(s, w, "R", 0, 300, 200, 400)
+	w.run(s, 60)
+	eq(#w.sends, 2); truthy(w.byId(f.entity))
+end)
+
+test("patrol: a building right in the upper zone stays when that zone is removed or moved off", function()
+	-- changed long after the town's look at the building, and before it
+	for _, c in ipairs({ { "remove", 60 }, { "move", 60 }, { "remove", 1 }, { "move", 1 } }) do
+		local way = c[1]
+		local s, w = zones.newState(), townWorld()
+		w.add(60, 150, "R", 48000)
+		drawn(s, w, "R", 0, 0, 200, 200)
+		w.run(s, 1)
+		local upper = drawn(s, w, "C", 0, 0, 100, 100)
+		w.run(s, 5)
+		local b = w.add(80, 80, "C", w.now, { scaffold = 300 })
+		w.run(s, c[2])
+		if way == "remove" then
+			game.handle(s, E.remove, { id = upper.id }, w)
+		else
+			game.handle(s, E.move, { id = upper.id, i = 3, p = { 60, 60 } }, w)
+		end
+		w.run(s, 100)
+		eq(#w.sends, 0, way); truthy(w.byId(b.entity))
+		-- one begun there now is wrong
+		local c = w.add(85, 85, "C", w.now, { scaffold = 0 })
+		w.run(s, 40)
+		eq(w.sentIds(), tostring(c.entity), way)
+	end
+end)
+
+test("patrol: a rebuild under the same id is found, and an id given again after a removal", function()
+	local s, w = zones.newState(), townWorld()
+	local b = w.add(50, 50, "R", 48000)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 30)
+	b.use, b.built, b.scaffold = "C", w.now, 300
+	w.run(s, 30)
+	eq(#w.sends, 1); eq(w.sends[1].e, b.entity)
+	-- the same id within RESEND_AFTER of the send, another building
+	w.add(70, 50, "I", w.now, { entity = b.entity, scaffold = 300 })
+	w.run(s, 32)
+	eq(#w.sends, 2); eq(w.sends[2].e, b.entity)
+	eq(s.stats.sends.again, 0, "not a second send to one building")
+	eq(next(s.pending), nil, "the list is empty again")
+	-- rebuilt while a removal of it does not take: one entry, the new one's
+	b = w.add(80, 50, "C", w.now, { scaffold = 300 }); b.stuck = true
+	w.run(s, 40)
+	eq(patrol.counts(s).pending, 1)
+	b.built = w.now
+	w.run(s, 60)
+	eq(patrol.counts(s).pending, 1); truthy(s.pending[zones.sendKey(b.entity, b.built)])
+end)
+
+test("patrol: a start off the town's turn is found on the next look; the turn is learned again; timeBuilt 0 teaches nothing", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 0)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 30)
+	eq(s.towns["7"].phase, nil, "only a 0: not known")
+	truthy(s.towns["7"].seen)
+	for _, off in ipairs({ 3000, 11000, 17400, 22000 }) do
+		while w.now % patrol.CYCLE ~= off do w.run(s, 0.2) end
+		local b = w.add(60, 50, "C", w.now, { scaffold = 0 })
+		local good = w.add(40, 50, "R", w.now, { scaffold = 0 })
+		w.run(s, 31)
+		eq(w.sends[#w.sends].e, b.entity, "off by " .. off)
+		eq(s.towns["7"].phase, off, "learned from the newest start")
+		truthy(w.byId(good.entity))
+	end
+	eq(#w.sends, 4)
+end)
+
+test("patrol: at most WATCH_MAX a second; the rest, the unreadable and the refused go later; a removal that does not take slows down", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	drawn(s, w, "R", 0, 0, 400, 400)
+	w.run(s, 10)
+	for k = 1, 11 do w.add(10 * k, 100, "C", w.now, { scaffold = 0 }) end
+	local hidden = w.add(10, 120, "C", w.now, { scaffold = 0 }); hidden.unreadable = true
+	local noUse = w.add(20, 120, nil, w.now, { scaffold = 0 })
+	w.run(s, 35)
+	eq(#w.sends, 11)
+	for _, r in ipairs(w.sends) do
+		local n = 0
+		for _, q in ipairs(w.sends) do
+			if q.at >= r.at and q.at < r.at + 1000 then n = n + 1 end
+		end
+		truthy(n <= game.WATCH_MAX, n .. " sends in the second from " .. r.at)
+	end
+	eq(patrol.counts(s).pending, 2, "the unreadable ones wait")
+	hidden.unreadable, noUse.use = nil, "I"
+	w.run(s, patrol.SLOW_AFTER + 1)
+	eq(#w.sends, 13)
+	-- refused by the engine for a while
+	w.refuse = true
+	w.add(30, 130, "C", w.now, { scaffold = 0 })
+	w.run(s, 35)
+	eq(#w.sends, 13)
+	w.refuse = nil
+	w.run(s, patrol.SLOW_AFTER + 1)
+	eq(#w.sends, 14)
+	-- one that stays whatever is sent
+	w.sends = {}
+	w.add(40, 130, "C", w.now, { scaffold = 0 }).stuck = true
+	w.run(s, 500)
+	local n = #w.sends
+	truthy(n >= 7 and n <= 9, "sends to it: " .. n)
+	for k = 2, n do
+		local gap = (w.sends[k].at - w.sends[k - 1].at) / 1000
+		local want = k <= patrol.SENDS_FAST and game.RESEND_AFTER or patrol.SLOW_AFTER
+		truthy(math.abs(gap - want) <= 1.3, "gap " .. k .. ": " .. gap)
+	end
+	eq(patrol.counts(s).pending, 1, "never given up"); eq(patrol.counts(s).slow, 1)
+end)
+
+test("patrol: what has become right while it waits is not sent: the zone gone, moved, another over it", function()
+	for _, way in ipairs({ "remove", "move", "over", "none" }) do
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		local z = drawn(s, w, "R", 0, 0, 400, 400)
+		w.run(s, 10)
+		for k = 1, 12 do w.add(200 + 10 * k, 300, "C", w.now, { scaffold = 0 }) end
+		while #w.sends == 0 do w.run(s, 0.2) end
+		eq(#w.sends, game.WATCH_MAX)
+		if way == "remove" then
+			game.handle(s, E.remove, { id = z.id }, w)
+		elseif way == "move" then
+			game.handle(s, E.move, { id = z.id, i = 3, p = { 400, 100 } }, w)
+			game.handle(s, E.move, { id = z.id, i = 4, p = { 0, 100 } }, w)
+		elseif way == "over" then
+			drawn(s, w, "C", 150, 250, 400, 400)
+		end
+		w.run(s, 60)
+		eq(#w.sends, way == "none" and 12 or game.WATCH_MAX, way)
+		eq(patrol.counts(s).pending, 0, way)
+	end
+end)
+
+test("patrol: sites there when a zone is drawn, moved or migrated go, also begun before the last look", function()
+	for _, way in ipairs({ "draw", "move", "migrate", "old" }) do
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		w.add(5050, 50, "R", 48000)
+		drawn(s, w, "R", 5000, 0, 5200, 200)
+		w.run(s, 30)
+		-- a site that a look has passed already: begun well before the zone
+		local b = w.add(60, 50, "C", w.now - 8000, { scaffold = 14000 })
+		local fine = w.add(70, 50, "C", w.now - 20000, { scaffold = 0 })
+		if way == "draw" then
+			drawn(s, w, "R", 0, 0, 200, 200)
+		elseif way == "move" then
+			local z = drawn(s, w, "R", 0, 0, 55, 200)
+			w.run(s, 0.2)
+			eq(#w.sends, 0)
+			game.handle(s, E.move, { id = z.id, i = 2, p = { 100, 0 } }, w)
+			game.handle(s, E.move, { id = z.id, i = 3, p = { 100, 200 } }, w)
+		elseif way == "migrate" then
+			game.handle(s, E.migrate, { answer = "add", zones = { { kind = "auto", use = "R", poly = box(0, 0, 200, 200) } } }, w)
+		else
+			-- a save of the version before: no time on the zones, the old keys
+			local z = drawn(s, w, "R", 0, 0, 200, 200)
+			for _, q in ipairs(s.zones) do q.since, q.towns, q.recollect = nil, nil, nil end
+			s.towns, s.pending, s.fresh, s.nextTowns, s.nextCollect = nil, nil, nil, nil, nil
+			s.sent = { [tostring(b.entity)] = s.t }
+			s.sentOnce = { [tostring(b.entity)] = { t = s.t, x = 60, y = 50 } }
+			s = zones.load(copyOf(s))
+			eq(next(s.sent), nil, "the old keys dropped"); eq(next(s.sentOnce), nil)
+			w.run(s, 0.2)
+			truthy(s.zones[1].since == s.zones[2].since and s.zones[1].since == w.now, "one time for all")
+			truthy(z)
+		end
+		w.run(s, 3)
+		eq(w.sentIds(), tostring(b.entity), way)
+		w.run(s, 60)
+		eq(#w.sends, 1, way); truthy(w.byId(fine.entity), way)
+	end
+end)
+
+test("patrol: 500 migrated zones are gone through within 6 s, not in one update", function()
+	local s, w = zones.newState(), townWorld()
+	local list, sites = {}, {}
+	for k = 0, 499 do
+		local x, y = 300 * (k % 25), 300 * math.floor(k / 25)
+		list[#list + 1] = { kind = "auto", use = "R", poly = box(x, y, x + 100, y + 100) }
+		if k % 50 == 0 then sites[#sites + 1] = w.add(x + 50, y + 50, "C", w.now - 1000, { scaffold = 30000 }) end
+	end
+	w.run(s, 1)
+	game.handle(s, E.migrate, { answer = "add", zones = list }, w)
+	eq(#s.zones, 500)
+	local most = 0
+	for _ = 1, 30 do
+		local before = w.n.circles
+		w.run(s, 0.2)
+		most = math.max(most, w.n.circles - before)
+	end
+	eq(#s.fresh, 0, "all looked at in 6 s")
+	truthy(most <= 2 * 25, "circles in one update: " .. most)
+	w.run(s, 5)
+	eq(#w.sends, #sites)
+end)
+
+test("patrol: a town no zone has is not read; one that grows into a zone is found and cleared; a removed zone lets it go", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000, { town = 7 })
+	for k = 1, 30 do w.add(5000 + k, 5000, "R", 48000, { town = 8 }) end
+	drawn(s, w, "R", 0, 0, 200, 200)
+	local z = drawn(s, w, "R", 3000, 0, 3200, 200)
+	w.run(s, 60)
+	for _, r in ipairs(w.scanLog) do eq(r.town, 7) end
+	eq(s.towns["8"], nil)
+	-- town 8 reaches the second zone
+	local b = w.add(3050, 50, "C", w.now, { town = 8, scaffold = 500 })
+	local good = w.add(3060, 50, "R", w.now, { town = 8, scaffold = 500 })
+	w.run(s, 5 * 2 + 7)
+	eq(w.sentIds(), tostring(b.entity)); truthy(w.byId(good.entity))
+	truthy(s.towns["8"])
+	-- its only building in the zone gone: the town stays with the zone
+	w.gone(good)
+	w.run(s, 60)
+	truthy(s.towns["8"], "gone only by an edit or a removal")
+	game.handle(s, E.remove, { id = z.id }, w)
+	w.run(s, 7)
+	eq(s.towns["8"], nil); truthy(s.towns["7"])
+	w.scanLog = {}
+	w.run(s, 30)
+	for _, r in ipairs(w.scanLog) do eq(r.town, 7) end
+end)
+
+test("patrol: the save, other Lua states in turn, a pause and another game: no error, no second send, nothing old removed", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	local old = w.add(55, 50, "C", 90000, { scaffold = 0 })
+	drawn(s, w, "R", 0, 0, 200, 200)
+	local mines, k = {}, 0
+	local was = game.mine
+	for i = 1, 5 do mines[i] = game.newMine() end
+	local function turn(st)
+		k = k + 1
+		game.mine = mines[k % 5 + 1]
+		return zones.load(copyOf(st))
+	end
+	local ok, err = pcall(function()
+		s = w.run(s, 10, turn)
+		for i = 1, 6 do w.add(60 + i, 50, "C", w.now, { scaffold = 300 }).stuck = i == 1 end
+		s = w.run(s, 29, turn)
+		local per = {}
+		for i, r in ipairs(w.sends) do
+			if per[r.e] then truthy(r.at - per[r.e] >= game.RESEND_AFTER * 1000 - 1, "send " .. i .. " too soon") end
+			per[r.e] = r.at
+		end
+		local n = 0
+		for _ in pairs(per) do n = n + 1 end
+		eq(n, 6); truthy(w.byId(old.entity))
+		-- paused: nothing read, nothing sent, whatever is drawn
+		drawn(s, w, "I", 300, 300, 400, 400)
+		local reads, sends = w.n.circles + w.n.scans + w.n.map, #w.sends
+		for _ = 1, 50 do s = turn(s); game.update(s, 0, w) end
+		eq(w.n.circles + w.n.scans + w.n.map, reads); eq(#w.sends, sends)
+		-- another game in the same Lua states, its time behind this one's
+		local s2, w2 = zones.newState(), townWorld()
+		w2.now = 30000
+		w2.add(50, 50, "R", 24000)
+		drawn(s2, w2, "R", 0, 0, 200, 200)
+		w2.run(s2, 5)
+		local c = w2.add(60, 50, "C", w2.now, { scaffold = 300 })
+		s2 = w2.run(s2, 31, turn)
+		eq(w2.sentIds(), tostring(c.entity))
+	end)
+	game.mine = was
+	if not ok then error(err, 0) end
+end)
+
+test("patrol: broken parts of a saved state are put right on load or in use", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 10)
+	s.towns, s.pending, s.fresh = "x", 5, false
+	s.nextTowns, s.nextCollect, s.watchMode, s.watchRun = "a", {}, "nonsense", 3
+	s.zones[1].since, s.zones[1].towns = "y", 9
+	s = zones.load(copyOf(s))
+	w.run(s, 10)
+	local b = w.add(60, 50, "C", w.now, { scaffold = 0 })
+	w.run(s, 40)
+	eq(w.sentIds(), tostring(b.entity))
+	-- a list item, a town and a queue entry that are not what is written
+	s.pending = { a = 1, b = { e = "q" } }; s.towns["7"] = 4; s.fresh = { "z", 99 }
+	w.run(s, 40)
+	eq(next(s.pending), nil)
+	-- a time ahead of the game's does not stop the looks
+	s.towns["7"].seen, s.towns["7"].next = w.now + 1e9, w.now + 1e9
+	b = w.add(60, 50, "C", w.now, { scaffold = 0 })
+	w.run(s, 40)
+	eq(#w.sends, 2)
+end)
+
+test("patrol: back to the circles while the time, the map or every timeBuilt cannot be read, and to the towns again, nothing missed", function()
+	local breaks = {
+		no_time = function(w, on) if on then w.realClock = w.clock; w.clock = function() return nil end else w.clock = w.realClock end end,
+		no_map = function(w, on) if on then w.realMap = w.townMap; w.townMap = function() return nil end else w.townMap = w.realMap end end,
+		empty_map = function(w, on) if on then w.realMap = w.townMap; w.townMap = function() return {}, 0 end else w.townMap = w.realMap end end,
+		no_built = function(w, on) w.noBuilt = on end,
+	}
+	for why, set in pairs(breaks) do
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		drawn(s, w, "R", 0, 0, 200, 200)
+		w.run(s, 30)
+		eq(patrol.mode(s), "town", why)
+		set(w, true)
+		-- finished before the look that fails
+		local first = w.add(65, 50, "C", w.now, { scaffold = 0 })
+		w.run(s, 26)
+		eq(patrol.mode(s), "circle", why)
+		eq(s.watchRun.why, why == "empty_map" and "no_map" or why)
+		-- the circles see a site, as before
+		local site = w.add(60, 50, "C", w.now, { scaffold = 9000 })
+		w.run(s, 4)
+		eq(w.sentIds(), tostring(site.entity), why)
+		-- and miss one that is finished between two looks
+		local quick = w.add(70, 50, "C", w.now + 200, { scaffold = 0 })
+		w.run(s, 10)
+		eq(#w.sends, 1, why)
+		set(w, false)
+		w.run(s, patrol.RETRY + 31)
+		eq(patrol.mode(s), "town", why)
+		eq(#w.sends, 3, why); truthy(not w.byId(first.entity) and not w.byId(quick.entity), why)
+		-- a 0 is a time read: no reason to leave the towns
+		for _, b in ipairs(w.buildings) do b.built = 0 end
+		w.run(s, 60)
+		eq(patrol.mode(s), "town", why)
+	end
+	-- a town of a building that cannot be read: the circles too
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	w.townsIn = function() return {}, 3, 0 end
+	drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 5)
+	eq(patrol.mode(s), "circle"); eq(s.watchRun.why, "no_town")
+	-- a world without the reads of the towns
+	s, w = zones.newState(), townWorld()
+	w.townMap = nil
+	drawn(s, w, "R", 0, 0, 200, 200)
+	w.add(60, 50, "C", w.now, { scaffold = 9000 })
+	w.run(s, 3)
+	eq(patrol.mode(s), "circle"); eq(#w.sends, 1)
+end)
+
+test("patrol: three times the zones over the same towns read no more a second", function()
+	local got = {}
+	for _, layers in ipairs({ 1, 3 }) do
+		local s, w = zones.newState(), townWorld()
+		for k = 0, 29 do
+			for t = 1, 4 do w.add(300 * k + 10 * t, 50, "R", 48000 + 800 * t, { town = t }) end
+		end
+		for _ = 1, layers do
+			for k = 0, 29 do drawn(s, w, "R", 300 * k, 0, 300 * k + 100, 100) end
+		end
+		w.run(s, 60)
+		w.n = { map = 0, scans = 0, scanned = 0, reads = 0, circles = 0, listed = 0 }
+		w.run(s, 5 * 90)
+		got[#got + 1] = w.n
+	end
+	for k, v in pairs(got[1]) do eq(got[2][k], v, k) end
+	truthy(got[1].scans > 0 and got[1].circles > 0)
+end)
+
+test("patrol: a finished wrong use in a town not yet known to the zone goes when the zone is edited or another over it goes", function()
+	for _, way in ipairs({ "move", "remove", "add" }) do
+		local s, w = zones.newState(), townWorld()
+		local z = drawn(s, w, "R", 3000, 0, 3200, 200)
+		local upper = way == "remove" and drawn(s, w, "R", 3100, 100, 3300, 300) or nil
+		w.run(s, 30)
+		-- the town grows in and the building is finished before the zone's
+		-- towns are collected again
+		s.nextCollect = s.t + 1000
+		local b = w.add(3050, 50, "C", w.now, { scaffold = 200 })
+		local good = w.add(3060, 50, "R", w.now, { scaffold = 200 })
+		w.run(s, 1)
+		eq(#w.sends, 0)
+		if way == "move" then
+			game.handle(s, E.move, { id = z.id, i = 3, p = { 3210, 200 } }, w)
+		elseif way == "remove" then
+			game.handle(s, E.remove, { id = upper.id }, w)
+		else
+			-- a newer zone of the same use on top: the building is from before it
+			drawn(s, w, "R", 3000, 0, 3100, 100)
+		end
+		eq(#w.sends, 0, way .. ": never sent from an event")
+		w.run(s, 40)
+		eq(w.sentIds(), tostring(b.entity), way); truthy(w.byId(good.entity))
+	end
+end)
+
+test("patrol: a site finished before any look goes though a zone over it is edited right after", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	local upper = drawn(s, w, "R", 100, 100, 300, 300)
+	w.run(s, 30)
+	while w.now % patrol.CYCLE ~= 9000 do w.run(s, 0.2) end
+	local b = w.add(150, 150, "C", w.now, { scaffold = 7000 })
+	w.run(s, 7.2)
+	eq(#w.sends, 0, "no look yet")
+	game.handle(s, E.move, { id = upper.id, i = 1, p = { 90, 90 } }, w)
+	w.run(s, 3)
+	eq(w.sentIds(), tostring(b.entity))
+end)
+
+test("patrol: a zone removed and drawn again does not take what was finished before the new one", function()
+	-- all while paused: an N zone, a building finished in it, the N zone
+	-- gone, a zone of another use (or an N zone) on the same place
+	for _, use in ipairs({ "R", "N" }) do
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		w.run(s, 1)
+		local n = drawn(s, w, "N", 0, 0, 200, 200)
+		w.run(s, 6)
+		local b = w.add(60, 50, "C", w.now, { scaffold = 200 })
+		w.run(s, 0.4)
+		eq(#w.sends, 0, "no look yet")
+		game.handle(s, E.remove, { id = n.id }, w)
+		drawn(s, w, use, 0, 0, 200, 200)
+		w.run(s, 100)
+		eq(#w.sends, 0, use); truthy(w.byId(b.entity))
+		eq(next(s.pending), nil)
+	end
+	-- one whose removal does not take, tried only every two minutes by now
+	for _, way in ipairs({ "remove", "move" }) do
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		local z = drawn(s, w, "R", 0, 0, 200, 200)
+		w.run(s, 6)
+		local b = w.add(150, 150, "C", w.now, { scaffold = 0 }); b.stuck = true
+		w.run(s, 100)
+		eq(patrol.counts(s).slow, 1)
+		b.stuck = nil
+		local sent = #w.sends
+		if way == "remove" then
+			game.handle(s, E.remove, { id = z.id }, w)
+		else
+			game.handle(s, E.move, { id = z.id, i = 3, p = { 100, 100 } }, w)
+		end
+		eq(patrol.counts(s).pending, 0, way .. ": off the list at once, not when it is due")
+		w.run(s, 1)
+		drawn(s, w, "R", 120, 120, 200, 200)
+		w.run(s, 200)
+		eq(#w.sends, sent, way); truthy(w.byId(b.entity))
+	end
+end)
+
+test("patrol: when the zone that let a building go is gone, the next one under it decides by its time before", function()
+	-- lower, building, upper: the lower one's time is before the building;
+	-- building between the two: lower gone, the upper came after it
+	for _, c in ipairs({ { "upper", true }, { "lower", false } }) do
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		local lower = drawn(s, w, "R", 0, 0, 200, 200)
+		w.run(s, 6)
+		local upper = c[1] == "upper" and drawn(s, w, "I", 0, 0, 200, 200) or nil
+		w.run(s, 6)
+		local b = w.add(60, 60, "C", w.now, { scaffold = 0 })
+		w.run(s, 1)
+		eq(#w.sends, 0)
+		if not upper then upper = drawn(s, w, "I", 0, 0, 200, 200) end
+		eq(patrol.counts(s).pending, c[1] == "lower" and 1 or 0)
+		game.handle(s, E.remove, { id = c[1] == "upper" and upper.id or lower.id }, w)
+		eq(patrol.counts(s).pending, c[2] and 1 or 0, c[1])
+		w.run(s, 100)
+		eq(w.sentIds(), c[2] and tostring(b.entity) or "", c[1])
+	end
+	-- the one that let it go moved off it, not gone
+	do
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		local lower = drawn(s, w, "R", 0, 0, 200, 200)
+		w.run(s, 6)
+		local b = w.add(150, 150, "C", w.now, { scaffold = 0 })
+		w.run(s, 1)
+		drawn(s, w, "I", 0, 0, 200, 200)
+		eq(patrol.counts(s).pending, 1)
+		game.handle(s, E.move, { id = lower.id, i = 3, p = { 100, 100 } }, w)
+		eq(patrol.counts(s).pending, 0)
+		w.run(s, 100)
+		eq(#w.sends, 0); truthy(w.byId(b.entity))
+	end
+	-- still being built when its zone goes: any zone there may take it
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	local lower = drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 6)
+	local b = w.add(60, 60, "C", w.now, { scaffold = 9000 })
+	w.run(s, 1)
+	drawn(s, w, "I", 0, 0, 200, 200)
+	game.handle(s, E.remove, { id = lower.id }, w)
+	w.run(s, 2)
+	eq(w.sentIds(), tostring(b.entity))
+end)
+
+test("patrol: a building that cannot be read while its zone is edited is judged by the zones as they were", function()
+	-- way, what stands there, goes. "right": right in the upper zone that
+	-- goes; "outside": beside the zone until it is moved over it
+	for _, c in ipairs({ { "move", true }, { "remove", true }, { "add", true }, { "gone", false },
+		{ "right", false }, { "outside", false } }) do
+		local way = c[1]
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		local z = drawn(s, w, "R", 0, 0, 200, 200)
+		local upper = (way == "remove" or way == "right") and drawn(s, w, way == "right" and "C" or "R", 100, 100, 300, 300) or nil
+		w.run(s, 6)
+		local x = way == "outside" and 205 or 150
+		local b = w.add(x, way == "outside" and 100 or 150, "C", w.now, { scaffold = 0 }); b.unreadable = true
+		w.run(s, 1)
+		if way == "move" then
+			game.handle(s, E.move, { id = z.id, i = 3, p = { 210, 210 } }, w)
+		elseif way == "outside" then
+			for i, p in ipairs({ { 0, 0 }, { 260, 0 }, { 260, 200 } }) do
+				if i > 1 then game.handle(s, E.move, { id = z.id, i = i, p = p }, w) end
+			end
+		elseif upper then
+			game.handle(s, E.remove, { id = upper.id }, w)
+		elseif way == "add" then
+			drawn(s, w, "R", 100, 100, 300, 300)
+		else
+			game.handle(s, E.remove, { id = z.id }, w)
+			drawn(s, w, "R", 0, 0, 200, 200)
+		end
+		w.run(s, 5)
+		eq(#w.sends, 0, way)
+		s = zones.load(copyOf(s))
+		b.unreadable = nil
+		w.run(s, 100)
+		eq(w.sentIds(), c[2] and tostring(b.entity) or "", way)
+		eq(next(s.pending), nil, way)
+	end
+	-- known to go already, unreadable while its zone goes: not another
+	-- zone's either
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	local z = drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 6)
+	local b = w.add(60, 60, "C", w.now, { scaffold = 0 }); b.stuck = true
+	w.run(s, 40)
+	local sent = #w.sends
+	b.unreadable = true
+	drawn(s, w, "I", 0, 0, 200, 200)
+	game.handle(s, E.remove, { id = z.id }, w)
+	b.unreadable, b.stuck = nil, nil
+	w.run(s, 200)
+	eq(#w.sends, sent); eq(next(s.pending), nil)
+	-- but the one's under it, whose time was before the building too
+	s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	local upper = drawn(s, w, "I", 0, 0, 200, 200)
+	w.run(s, 6)
+	b = w.add(60, 60, "C", w.now, { scaffold = 0 }); b.stuck = true
+	w.run(s, 40)
+	sent = #w.sends
+	truthy(sent > 0)
+	b.unreadable = true
+	game.handle(s, E.remove, { id = upper.id }, w)
+	b.unreadable, b.stuck = nil, nil
+	w.run(s, 200)
+	eq(#w.sends, sent + 1); eq(next(s.pending), nil)
+end)
+
+test("judge.locate: the time is the newest auto zone's, among N zones the earliest one's", function()
+	local function auto(id, since) return { id = id, kind = "auto", since = since, parcels = { { use = "R", poly = box(0, 0, 100, 100) } } } end
+	local function n(id, since) return { id = id, kind = "N", since = since, poly = box(0, 0, 100, 100) } end
+	local at = judge.locate({ auto(1, 1000), auto(2, 5000) }, 50, 50)
+	eq(at.since, 5000); eq(at.holder, 2)
+	at = judge.locate({ auto(1, 5000), auto(2, nil) }, 50, 50)
+	eq(at.since, nil, "not the one's under it"); eq(at.holder, 2)
+	for _, list in ipairs({ { n(3, 1000), n(4, 5000) }, { n(4, 5000), n(3, 1000) }, { n(5, nil), n(3, 1000), auto(1, 10) } }) do
+		at = judge.locate(list, 50, 50)
+		eq(at.since, 1000); eq(at.holder, 3)
+	end
+	at = judge.locate({ n(5, nil) }, 50, 50)
+	eq(at.since, nil); eq(at.holder, 5)
+end)
+
+test("patrol: a right building stays when a zone of another use is drawn over it later", function()
+	-- before the town's look at the building, and long after it
+	for _, c in ipairs({ { "C", 1 }, { "N", 1 }, { "C", 60 }, { "N", 60 } }) do
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		drawn(s, w, "R", 0, 0, 200, 200)
+		w.run(s, 6)
+		local b = w.add(60, 60, "R", w.now, { scaffold = 200 })
+		w.run(s, c[2])
+		drawn(s, w, c[1], 0, 0, 200, 200)
+		w.run(s, 100)
+		eq(#w.sends, 0, c[1]); truthy(w.byId(b.entity))
+	end
+end)
+
+test("patrol: a switch between the circles and the towns sends nothing twice within RESEND_AFTER, and no more than WATCH_MAX a second", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	drawn(s, w, "R", 0, 0, 400, 400)
+	w.run(s, 30)
+	local function check(what)
+		for i, r in ipairs(w.sends) do
+			local n = 0
+			for j, q in ipairs(w.sends) do
+				if q.at >= r.at and q.at < r.at + 1000 then n = n + 1 end
+				if j > i and q.e == r.e then
+					truthy(q.at - r.at >= game.RESEND_AFTER * 1000 - 1, what .. ": " .. r.e .. " again after " .. (q.at - r.at))
+				end
+			end
+			truthy(n <= game.WATCH_MAX, what .. ": " .. n .. " in a second")
+		end
+	end
+	-- sent by the circles, then found by the towns' look
+	game.handle(s, E.watch, { mode = "circle" }, w)
+	w.run(s, 26)
+	w.add(60, 60, "C", w.now, { scaffold = 30000 }).stuck = true
+	w.run(s, 2)
+	eq(#w.sends, 1)
+	game.handle(s, E.watch, { mode = "auto" }, w)
+	w.run(s, 7)
+	eq(patrol.counts(s).pending, 1, "on the list within the ten seconds")
+	w.run(s, 20)
+	truthy(#w.sends >= 2)
+	check("to the towns")
+	-- some on the list, others seen by the circles, in the same second
+	w.sends = {}
+	for k = 1, 3 do w.add(100 + 10 * k, 60, "C", w.now, { scaffold = 0 }) end
+	w.refuse = true
+	w.run(s, 26)
+	eq(patrol.counts(s).pending, 4)
+	w.refuse = nil
+	for k = 1, 9 do w.add(100 + 10 * k, 160, "C", w.now, { scaffold = 30000 }) end
+	game.handle(s, E.watch, { mode = "circle" }, w)
+	w.run(s, 12)
+	truthy(#w.sends >= 12)
+	check("to the circles")
+end)
+
+test("patrol: a town new to a zone is read from the oldest of its zones' times, also when another zone had it looked at already", function()
+	for _, way in ipairs({ "together", "after" }) do
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		drawn(s, w, "R", 0, 0, 200, 200)
+		local far = drawn(s, w, "R", 3000, 0, 3200, 200)
+		w.run(s, 10)
+		s.nextCollect = s.t + 1000
+		local b = w.add(3050, 50, "C", w.now, { town = 8, scaffold = 0 })
+		w.add(4050, 50, "R", w.now, { town = 8, scaffold = 0 })
+		w.run(s, 20)
+		drawn(s, w, "R", 4000, 0, 4200, 200)
+		if way == "together" then far.towns["8"] = true else w.run(s, 40); eq(#w.sends, 0) end
+		s.nextCollect = 0
+		w.run(s, 50)
+		eq(w.sentIds(), tostring(b.entity), way)
+	end
+end)
+
+test("patrol: a building begun in the step of a look and not yet in its list is found on the next", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 30)
+	local map, hidden = w.townMap, nil
+	w.townMap = function()
+		if not hidden then
+			local m, n = map()
+			hidden = w.add(60, 60, "C", w.now - 100, { scaffold = 0 })
+			return m, n
+		end
+		return map()
+	end
+	w.run(s, 60)
+	eq(w.sentIds(), tostring(hidden.entity))
+end)
+
+test("patrol: one put on the list unread is let go by its zone when that is known later", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	local z = drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 6)
+	local b = w.add(60, 60, "C", w.now, { scaffold = 0 }); b.unreadable = true
+	w.run(s, 31)
+	local key = zones.sendKey(b.entity, b.built)
+	truthy(s.pending[key]); eq(s.pending[key].go, nil)
+	b.unreadable = nil
+	-- a newer zone of the same use over it, before it is read again
+	drawn(s, w, "R", 0, 0, 200, 200)
+	eq(s.pending[key].go, z.id)
+	w.run(s, 5)
+	eq(w.sentIds(), tostring(b.entity))
+end)
+
+test("patrol: the zones that came during the circles are gone through in shares, not at once, when the towns are back", function()
+	local s, w = zones.newState(), townWorld()
+	local list = {}
+	for k = 0, 199 do
+		local x, y = 300 * (k % 20), 300 * math.floor(k / 20)
+		list[#list + 1] = { kind = "auto", use = "R", poly = box(x, y, x + 100, y + 100) }
+	end
+	game.handle(s, E.watch, { mode = "circle" }, w)
+	game.handle(s, E.migrate, { answer = "add", zones = list }, w)
+	w.run(s, 20)
+	eq(#s.fresh, 200)
+	game.handle(s, E.watch, { mode = "auto" }, w)
+	for _ = 1, 30 do
+		local before = w.n.circles
+		w.run(s, 0.2)
+		truthy(w.n.circles - before <= 2 * 10 + 1, "circles in one update: " .. w.n.circles - before)
+	end
+	eq(#s.fresh, 0)
+end)
+
+test("patrol: a site that cannot be read when its zone is drawn goes once it can be, though finished by then", function()
+	for _, use in ipairs({ "C", "R" }) do
+		local s, w = zones.newState(), townWorld()
+		w.add(50, 50, "R", 48000)
+		w.run(s, 30)
+		local b = w.add(60, 60, use, w.now - 5000, { scaffold = 7000 }); b.unreadable = true
+		drawn(s, w, "R", 0, 0, 200, 200)
+		w.run(s, 5)
+		eq(patrol.counts(s).pending, 1); eq(#w.sends, 0)
+		b.unreadable = nil
+		w.run(s, 60)
+		eq(w.sentIds(), use == "C" and tostring(b.entity) or ""); eq(next(s.pending), nil)
+	end
+end)
+
+test("patrol: of a long list no more than PENDING_READS are read a second, few keep the zones as they were", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	local z = drawn(s, w, "R", 0, 0, 400, 400)
+	w.run(s, 6)
+	for k = 1, 160 do w.add(k, 100, "C", w.now, { scaffold = 0 }).unreadable = true end
+	w.run(s, 0.2)
+	game.handle(s, E.move, { id = z.id, i = 3, p = { 410, 410 } }, w)
+	eq(patrol.counts(s).pending, 160)
+	local was = 0
+	for _, it in pairs(s.pending) do if it.was then was = was + 1 end end
+	eq(was, patrol.WAS_MAX)
+	w.run(s, 1)
+	for _ = 1, 10 do
+		local before = w.n.reads
+		w.run(s, 1)
+		local n = w.n.reads - before
+		-- the towns' look reads what is new to it only
+		truthy(n > 0 and n <= 50, "read in a second: " .. n)
+	end
+end)
+
+test("patrol: a town 150 m beside a zone is the zone's before its first building in it", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(-150, 100, "R", 48000)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 6)
+	truthy(s.towns["7"])
+	s.nextCollect = s.t + 1000
+	local b = w.add(60, 60, "C", w.now, { scaffold = 0 })
+	w.run(s, 31)
+	eq(w.sentIds(), tostring(b.entity))
+end)
+
+test("patrol: what a new zone over it makes right is off the list at once, and stays off when that zone goes", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 6)
+	local b = w.add(60, 60, "C", w.now, { scaffold = 0 }); b.stuck = true
+	w.run(s, 100)
+	eq(patrol.counts(s).slow, 1)
+	local sent = #w.sends
+	local upper = drawn(s, w, "C", 0, 0, 100, 100)
+	eq(patrol.counts(s).pending, 0)
+	game.handle(s, E.remove, { id = upper.id }, w)
+	w.run(s, 200)
+	eq(#w.sends, sent)
+end)
+
+test("patrol: one on the list unread beside a zone is not taken for the zone's when a point is moved over it", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	local z = drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 6)
+	local b = w.add(205, 50, "C", w.now, { scaffold = 0 }); b.unreadable = true
+	w.run(s, 31)
+	eq(patrol.counts(s).pending, 1)
+	b.unreadable = nil
+	game.handle(s, E.move, { id = z.id, i = 2, p = { 260, 0 } }, w)
+	eq(patrol.counts(s).pending, 0)
+	w.run(s, 100)
+	eq(#w.sends, 0); truthy(w.byId(b.entity))
+end)
+
+test("patrol: a town that joins a zone late is not read whole, only what is in the zone", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	drawn(s, w, "R", 3000, 0, 3200, 200)
+	w.run(s, 10)
+	s.nextCollect = s.t + 1000
+	local b = w.add(3050, 50, "C", w.now, { town = 8, scaffold = 0 })
+	for k = 1, 300 do w.add(5000 + k, 50, "R", w.now, { town = 8, scaffold = 0 }) end
+	w.run(s, 20)
+	drawn(s, w, "R", 4990, 0, 5400, 200)
+	w.run(s, 40)
+	eq(#w.sends, 0)
+	s.nextCollect = 0
+	local most = 0
+	for _ = 1, 250 do
+		local before = w.n.reads
+		w.run(s, 0.2)
+		most = math.max(most, w.n.reads - before)
+	end
+	eq(w.sentIds(), tostring(b.entity))
+	truthy(most <= 5, "buildings read in one update: " .. most)
+end)
+
+test("patrol: the zones kept for the unread ones have a bound, and none are taken once it is reached", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	local z
+	for _ = 1, 60 do z = drawn(s, w, "R", 0, 0, 400, 400) end
+	w.run(s, 10)
+	for k = 1, 10 do w.add(10 * k, 100, "C", w.now, { scaffold = 0 }).unreadable = true end
+	w.run(s, 0.2)
+	game.handle(s, E.move, { id = z.id, i = 3, p = { 410, 410 } }, w)
+	local kept, items = 0, 0
+	for _, it in pairs(s.pending) do
+		if it.was then items = items + 1; kept = kept + #it.was end
+	end
+	eq(patrol.counts(s).pending, 10)
+	eq(items, 3); eq(kept, 180)
+	-- more zones than the bound at one place: none
+	s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	for _ = 1, 201 do z = drawn(s, w, "R", 0, 0, 400, 400) end
+	w.run(s, 10)
+	local b = w.add(60, 60, "C", w.now, { scaffold = 0 }); b.unreadable = true
+	game.handle(s, E.move, { id = z.id, i = 3, p = { 410, 410 } }, w)
+	eq(patrol.counts(s).pending, 1); eq(s.pending[zones.sendKey(b.entity, b.built)].was, nil)
+	-- twenty kept already: the unread sites of new zones take none
+	s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	z = drawn(s, w, "R", 0, 0, 400, 400)
+	w.run(s, 6)
+	for k = 1, 20 do w.add(10 * k, 100, "C", w.now, { scaffold = 0 }).unreadable = true end
+	w.run(s, 0.2)
+	game.handle(s, E.move, { id = z.id, i = 3, p = { 410, 410 } }, w)
+	for k = 1, 30 do w.add(1000 + 10 * k, 100, "C", w.now, { scaffold = 30000 }).unreadable = true end
+	drawn(s, w, "R", 1000, 0, 1400, 400)
+	local real, calls = zones.boxOfZone, 0
+	zones.boxOfZone = function(q) calls = calls + 1; return real(q) end
+	local ok, err = pcall(w.run, s, 5)
+	zones.boxOfZone = real
+	if not ok then error(err, 0) end
+	eq(patrol.counts(s).pending, 50); eq(calls, 0)
+end)
+
+test("patrol: the test event chooses the way, shifts the turn and starts the sums again; the read-out", function()
+	local s, w = zones.newState(), townWorld()
+	local us = 0
+	w.micros = function() us = us + 100; return us end
+	w.add(50, 50, "R", 48000)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 30)
+	local v = game.watchView(s)
+	eq(v.mode, "town"); eq(v.why, nil); eq(v.chosen, "auto"); eq(v.pending, 0); eq(v.fresh, 0)
+	eq(#v.towns, 1); eq(v.towns[1].town, "7"); eq(v.towns[1].phase, 0); truthy(v.towns[1].seen); truthy(v.towns[1].next)
+	eq(v.last.towns, 1); eq(v.last.buildings, 1); truthy(v.last.ms > 0)
+	for _, k in ipairs({ "watch", "towns", "map", "collect", "fresh", "list" }) do
+		local r = v.sums[k]
+		truthy(r and r.n > 0 and r.ms > 0 and r.max > 0, k)
+	end
+	truthy(math.abs(v.seconds - 30) < 0.3); truthy(math.abs(v.perSecond - v.sums.watch.ms / v.seconds) < 1e-9)
+	-- the circles
+	local last = game.handle(s, E.watch, { mode = "circle", seq = 5 }, w)
+	eq(last.ok, true); eq(last.op, "watch"); eq(last.mode, "circle"); eq(last.seq, 5)
+	eq(s.watchSum, nil, "the sums start again")
+	local maps, revision = w.n.map, s.revision
+	w.run(s, 30)
+	v = game.watchView(s)
+	eq(v.mode, "circle"); eq(v.why, "chosen"); eq(v.chosen, "circle"); eq(w.n.map, maps)
+	eq(v.sums.towns, nil); truthy(v.sums.circles.n >= 29); eq(v.zones, 1); eq(v.of, 1)
+	eq(s.revision, revision, "nothing on the map changes")
+	-- one finished meanwhile is missed by the circles, found by the towns
+	local b = w.add(60, 50, "C", w.now, { scaffold = 0 })
+	w.run(s, 10)
+	eq(#w.sends, 0)
+	game.handle(s, E.watch, { mode = "auto" }, w)
+	eq(s.watchMode, nil)
+	w.run(s, 31)
+	eq(patrol.mode(s), "town"); eq(w.sentIds(), tostring(b.entity))
+	-- the looks put 12 s off the turn: still found
+	last = game.handle(s, E.watch, { shift = 12000 }, w)
+	eq(last.shift, 12000); eq(last.mode, "auto")
+	w.scanLog = {}
+	w.run(s, 48)
+	eq(#w.scanLog, 2)
+	for _, r in ipairs(w.scanLog) do
+		local off = r.at % patrol.CYCLE
+		truthy(off >= 12000 + patrol.LAG and off <= 12000 + patrol.LAG + 6200, "looked at " .. off)
+	end
+	b = w.add(60, 50, "C", w.now, { scaffold = 0 })
+	w.run(s, 32)
+	eq(#w.sends, 2)
+	-- kept through a save; "town" alone never goes to the circles
+	game.handle(s, E.watch, { mode = "town", shift = 0 }, w)
+	s = zones.load(copyOf(s))
+	eq(s.watchMode, "town")
+	w.townMap = function() return nil end
+	w.siteCircles = {}
+	w.run(s, 40)
+	eq(patrol.mode(s), "town"); eq(s.watchRun.why, "no_map"); eq(#w.siteCircles, 0)
+	-- refused: the way stays
+	eq(game.handle(s, E.watch, { mode = "x" }, w).why, "bad_param"); eq(s.watchMode, "town")
+	eq(game.handle(s, E.watch, { shift = "y" }, w).why, "bad_param")
+	eq(game.dumpView(s).watch.chosen, "town")
+	-- a state with nothing of it yet, and a broken one
+	eq(game.watchView(zones.newState()).pending, 0)
+	eq(game.watchView({ towns = 3, pending = "x", watchSum = 1, watchRun = 2, watchStat = 5 }).pending, 0)
 end)
 
 test("game: only a change of an N zone brings the sweep forward", function()

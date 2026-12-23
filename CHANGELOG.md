@@ -7,6 +7,24 @@ All notable changes to Easy Zoning are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-23
+
+### Changed
+- The steady cost of looking for buildings to remove hardly grows with the
+  number of zones any more: each town that has zones is looked at about every
+  24 seconds of game time, and only the buildings begun since the last look
+  are examined.
+- A building of the wrong use, or one in a no-build zone, that was begun after
+  the zone was made (or last changed) is now removed even when it is finished
+  by the time it is found, up to about half a minute later; where a town grows
+  into a zone far from it, it can take some minutes. Finished buildings
+  that stood there before the zone stay until the town rebuilds them, as before.
+
+### Fixed
+- Less work when the streets along large no-build zones that remove the lots
+  in them are looked at again: its time no longer grows with the square of
+  the number of streets.
+
 ## [0.1.1] - 2026-12-22
 
 ### Fixed

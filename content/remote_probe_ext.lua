@@ -128,9 +128,9 @@ local function runState(_, ctx)
 	local s = readState()
 	if not s then return nil, NO_STATE end
 	return { revision = s.revision, t = s.t, clock = s.clock, zones = ctx.array(zones.summary(s)), last = s.last,
-		queue = #s.queue, nextId = s.nextId, saveN = s.saveN, diag = s.diag, watch = s.watchStat, build = s.build,
+		queue = #s.queue, nextId = s.nextId, saveN = s.saveN, diag = s.diag, watch = game.watchView(s), build = s.build,
 		waiting = zones.waitCount(s), wait = s.wait, migrated = s.migrated, sent = s.sent,
-		sentOnce = s.sentOnce, watchLocal = s.watchLocal }
+		sentOnce = s.sentOnce, watchLocal = s.watchLocal, pending = s.pending }
 end
 
 local function idOf(args)
@@ -307,6 +307,14 @@ local SHAPES = {
 		return { answer = a.answer, zones = type(a.zones) == "table" and a.zones or {},
 			counts = type(a.counts) == "table" and a.counts or nil }
 	end,
+	-- no part of the window: how the game script watches (game.setWatch)
+	watch = function(a)
+		if a.mode ~= nil and a.mode ~= "auto" and a.mode ~= "town" and a.mode ~= "circle" then
+			return nil, "watch needs mode: auto, town or circle"
+		end
+		if a.shift ~= nil and tonumber(a.shift) == nil then return nil, "watch: shift is a number of ms" end
+		return { mode = a.mode, shift = tonumber(a.shift) }
+	end,
 }
 
 local function sendEvent(key, args, ctx)
@@ -381,6 +389,7 @@ local EVENT_HELP = {
 	addPoint = "{id, i, [j], p, snap}: add a point on the edge after point i",
 	delPoint = "{id, i}: delete point i",
 	migrate = "{answer, zones, counts}: the migration dialog's answer (add, skip or none)",
+	watch = "{mode, shift}: a test's: watch by towns or by circles (auto, town or circle), the towns' looks shift ms late; starts the sums again",
 }
 for key, help in pairs(EVENT_HELP) do
 	commands["e2e." .. key] = { tag = "changes", description = help .. " (the window's event, answered with state.last)",

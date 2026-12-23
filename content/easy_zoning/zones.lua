@@ -70,9 +70,12 @@ function zones.newState()
 		skipAt = {}, -- edgeKey -> { ax, ay, bx, by }: the ends of a skipped street, so an N zone's removal can forget it
 		tries = {}, -- edgeKey -> times a busy street (construction, track) was put off
 		wait = {},  -- edgeKey -> { e, n0, n1, a, b, why = "add" | "remove", tries, fails, next, since }: streets to rebuild (zones.waitPut)
-		sent = {},  -- tostring(building entity) -> s.t: removals sent and not built yet (game.watch), forgotten after RESEND_AFTER s
-		sentOnce = {}, -- tostring(building entity) -> { t, x, y, built } of its last removal, forgotten after SENT_REMEMBER s: tells a second send (stats.sends.again)
+		sent = {},  -- zones.sendKey -> s.t: removals sent and not built yet, forgotten after RESEND_AFTER s
+		sentOnce = {}, -- zones.sendKey -> { t, x, y, built } of its last removal, forgotten after SENT_REMEMBER s: tells a second send (stats.sends.again)
 		watchLocal = {}, -- mark of a Lua state -> { sent, again, t }: that state's own count of its sends (game.mine), the newest WATCH_LOCAL_KEEP states
+		towns = {}, -- the watch town by town: what these three hold is told in patrol.lua
+		pending = {},
+		fresh = {},
 		last = nil, -- the result of the last event (read by the probe and the window)
 		nextWatch = 0,
 	}
@@ -87,7 +90,8 @@ end
 function zones.load(s)
 	if type(s) ~= "table" or s.version ~= zones.VERSION then return zones.newState() end
 	local fresh = zones.newState()
-	for _, k in ipairs({ "zones", "traces", "stats", "edges", "areas", "queue", "skip", "skipAt", "tries", "wait", "clock", "sent", "sentOnce", "watchLocal" }) do
+	for _, k in ipairs({ "zones", "traces", "stats", "edges", "areas", "queue", "skip", "skipAt", "tries", "wait", "clock", "sent", "sentOnce", "watchLocal",
+		"towns", "pending", "fresh" }) do
 		fill(s, k, fresh[k])
 	end
 	for k, v in pairs(fresh.stats) do
@@ -97,6 +101,17 @@ function zones.load(s)
 	for _, z in ipairs(s.zones) do
 		if type(z) == "table" and z.kind == "N" and z.clear ~= true then z.clear = false end
 	end
+	-- the sends of a save from before the keys named the start too: dropped,
+	-- as such a key may be another building's by now
+	for _, k in ipairs({ "sent", "sentOnce" }) do
+		for key in pairs(s[k]) do
+			if type(key) ~= "string" or not key:find("@", 1, true) then s[k][key] = nil end
+		end
+	end
+	if type(s.watchRun) ~= "table" then s.watchRun = nil end
+	if type(s.watchSum) ~= "table" then s.watchSum = nil end
+	if type(s.townStat) ~= "table" then s.townStat = nil end
+	if s.watchMode ~= "town" and s.watchMode ~= "circle" then s.watchMode = nil end
 	if type(s.nextId) ~= "number" then s.nextId = 1 end
 	if type(s.nextGroup) ~= "number" then s.nextGroup = 1 end
 	if type(s.revision) ~= "number" then s.revision = 0 end
@@ -305,6 +320,28 @@ function zones.circleOfZone(z, margin)
 	return zones.circleOf(all, margin)
 end
 
+-- the bounding box of a list of polygons, nil when none can be read
+function zones.boxOfPolys(polys)
+	local all = {}
+	for _, poly in ipairs(polys) do
+		local b = zones.bounds(poly)
+		if b then all[#all + 1] = { b.x0, b.y0 }; all[#all + 1] = { b.x1, b.y1 } end
+	end
+	if #all == 0 then return nil end
+	-- zones.bounds wants three points
+	all[#all + 1] = all[1]
+	return zones.bounds(all)
+end
+
+function zones.boxOfZone(z)
+	return zones.boxOfPolys(zones.polysOf(z))
+end
+
+-- whether two boxes have a point in common (an edge counts)
+function zones.boxesMeet(a, b)
+	return a ~= nil and b ~= nil and a.x0 <= b.x1 and b.x0 <= a.x1 and a.y0 <= b.y1 and b.y0 <= a.y1
+end
+
 local EDIT_OPS = { move = true, addPoint = true, delPoint = true }
 
 -- One point edit of a zone (the user, 2026-12-18: every zone is fine
@@ -322,8 +359,10 @@ local EDIT_OPS = { move = true, addPoint = true, delPoint = true }
 -- (no new assignment); the caller counts the buildings again. A refused
 -- edit leaves the zone as it was, which puts the point back. The streets
 -- around the old and the new shape of an N zone are looked at again.
+-- before(z, polys) (optional) is called with the new polygons once the edit
+-- is sure to be made, while the zone still has the old ones.
 -- Returns s.last.
-function zones.edit(s, id, op, a, net)
+function zones.edit(s, id, op, a, net, before)
 	a = type(a) == "table" and a or {}
 	local z = zones.find(s, id)
 	if not EDIT_OPS[op] then return zones.refuse(s, "bad_op", { id = id, op = op }) end
@@ -351,6 +390,7 @@ function zones.edit(s, id, op, a, net)
 	if not out then
 		return zones.refuse(s, why, { id = z.id, op = op, i = a.i, parcel = parcel, snap = snapWhy })
 	end
+	if before then before(z, out) end
 	if z.kind == "N" then
 		-- streets along the old shape may lose their blocker; the waiting
 		-- ones of both shapes are decided again (the skips stay)
@@ -640,11 +680,30 @@ function zones.townTaken(s, town)
 	return nil
 end
 
--- a street put on the queue once (by its id; the node pair is the key the
--- state keeps, as a rebuild changes the id)
-function zones.enqueue(s, e, at)
+-- the ids on the queue now, as a set. For one sweep only: kept longer (in
+-- the module or the state) it would go wrong with the next change of the
+-- queue, and each Lua state would have its own.
+function zones.queuedIds(s)
+	local ids = {}
 	for _, q in ipairs(s.queue) do
-		if q.e == e then return false end
+		if q.e ~= nil then ids[q.e] = true end
+	end
+	return ids
+end
+
+-- a street put on the queue once (by its id; the node pair is the key the
+-- state keeps, as a rebuild changes the id). queued (optional): the ids on
+-- the queue as zones.queuedIds gave them, kept up here; with it the queue is
+-- not looked through, which for thousands of streets put on at once is
+-- millions of compares.
+function zones.enqueue(s, e, at, queued)
+	if queued then
+		if queued[e] then return false end
+		queued[e] = true
+	else
+		for _, q in ipairs(s.queue) do
+			if q.e == e then return false end
+		end
 	end
 	s.queue[#s.queue + 1] = { e = e, at = at or s.t }
 	return true
@@ -661,13 +720,33 @@ function zones.dequeue(s)
 	return nil
 end
 
--- One town building: should it go? b = { x, y, use, site }. Returns
--- why ("N" | "wrong_use") and where (judge.locate's) or nil.
-function zones.toRemove(s, b)
+-- What names a building in the records of the sends and in the watch's
+-- list: its entity id and when it was begun, as an id is given again after
+-- a removal and kept by a rebuild ("-": the start could not be read).
+function zones.sendKey(e, built)
+	return tostring(e) .. "@" .. (geom.finite(built) and string.format("%.0f", built) or "-")
+end
+
+-- One town building: b = { x, y, use, site, built }. Returns "remove", why
+-- ("N" | "wrong_use"), where (judge.locate's); or "unknown", nil, where:
+-- its use cannot be read and would decide; or nil: it stays, as right or as
+-- neither being built nor begun since the zone's rule holds. go (optional):
+-- it was seen to be so before, which stays true after its scaffold is gone.
+-- list: the zones to judge by (s.zones when left out).
+function zones.verdict(s, b, go, list)
 	if type(b) ~= "table" or not geom.finite(b.x) or not geom.finite(b.y) then return nil end
-	local at = judge.locate(s.zones, b.x, b.y)
+	local at = judge.locate(list or s.zones, b.x, b.y)
 	if not at.inN and at.zoneId == nil then return nil end
-	local verdict, why = judge.decide(at.use, b.use, b.site, at.inN, at.nClear)
+	local late = go == true or (geom.finite(b.built) and at.since ~= nil and b.built >= at.since)
+	local verdict, why = judge.decide(at.use, b.use, b.site, at.inN, at.nClear, late)
+	if verdict == "remove" then return "remove", why, at end
+	if (b.site == true or late) and at.use ~= nil and not USE_KEY[b.use] then return "unknown", nil, at end
+	return nil
+end
+
+-- One town building: should it go? Returns why and where, or nil.
+function zones.toRemove(s, b)
+	local verdict, why, at = zones.verdict(s, b)
 	if verdict ~= "remove" then return nil end
 	return why, at
 end

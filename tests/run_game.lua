@@ -435,7 +435,7 @@ local function rebuildFound(opt, k, r)
 	for i = 1, k + 60 do
 		s.t, now = s.t + REBUILD_STEP / 1000, now + REBUILD_STEP
 		game.watch(s, w2, now)
-		if rebuilt and s.sent["700"] then return now - rebuilt end
+		if rebuilt and s.sent["700@" .. rebuilt] then return now - rebuilt end
 		if rebuilt and now - rebuilt >= world.NEW_BUILDING_AGE then return nil end
 		if opt.regroup and i == r then zones.remove(s, d.id) end
 		if i == k then rebuilt = now; map[700][CT.TOWN_BUILDING].timeBuilt = now end
@@ -483,8 +483,8 @@ test("game: a watch stopped by WATCH_MAX leaves no site behind", function()
 	game.watch(s, w2, now)
 	eq(s.watchStat.sent, 2, "the last site of zone 1 and zone 4's")
 	eq(s.watchStat.zones, 2)
-	for i = 0, game.WATCH_MAX do truthy(s.sent[tostring(500 + 2 * i)], "site " .. i .. " of zone 1") end
-	truthy(s.sent["700"], "zone 4's site")
+	for i = 0, game.WATCH_MAX do truthy(s.sent[(500 + 2 * i) .. "@" .. (now - 1000)], "site " .. i .. " of zone 1") end
+	truthy(s.sent["700@" .. (now - 1000)], "zone 4's site")
 	eq(s.stats.removed, game.WATCH_MAX + 2)
 end)
 
@@ -561,6 +561,73 @@ test("world: with SCAFFOLD but its listing failing, the read falls back to the t
 	end)
 	CT.SCAFFOLD = nil
 	if not ok then error(err, 0) end
+end)
+
+-- the towns' map of the stub, from the buildings on it
+local function townSystem(map2)
+	api.engine.system.townBuildingSystem = { getTown2BuildingMap = map2 or function()
+		local m = {}
+		for e, c in pairs(map) do
+			local tb = c[CT.TOWN_BUILDING]
+			if tb then m[tb.town or -1] = m[tb.town or -1] or {}; table.insert(m[tb.town or -1], e) end
+		end
+		return m
+	end }
+end
+
+test("world: the towns' buildings, when they were begun, the towns in a circle; the reads of one component only", function()
+	resetMap()
+	eq(world.townMap(), nil, "no such system: nil, not an error")
+	townSystem()
+	addBuilding(500, 100, 50, 0, 40, 99000)
+	addBuilding(510, 120, 50, 2, 10, 0)
+	addBuilding(520, 900, 50, 1, 10, 70000); map[520][CT.TOWN_BUILDING].town = 78
+	addBuilding(530, 140, 50, 1, 10, 98000)
+	addBuilding(540, 150, 50, 1, 10, "x")
+	addBuilding(550, 160, 50, 1, 10, 999999)
+	local m, n = world.townMap()
+	eq(n, 2); truthy(m["77"] and m["78"])
+	local counts, r = countReads(function() return world.scanBuilt(m["77"], 98000, 100000) end)
+	eq(r.n, 5); eq(r.read, 4, "0 is a time read, a text is not"); eq(r.newest, 99000, "not one ahead of now")
+	eq(#r.hits, 3); eq(r.hits[1][1], 530, "the earliest first"); eq(r.hits[2][1], 500)
+	eq(counts.TOWN_BUILDING, 5)
+	for k in pairs(counts) do eq(k, "TOWN_BUILDING") end
+	r = world.scanBuilt({ 510 }, 98000, 100000)
+	eq(r.newest, nil, "a 0 tells no turn"); eq(r.read, 1)
+	eq(world.scanBuilt({}, 0, 1).n, 0)
+	eq(world.scanBuilt(nil, 0, 1).n, nil, "a list that cannot be gone through is not an empty town")
+	local set, count, known = world.townsIn(100, 50, 100)
+	truthy(set["77"] and not set["78"]); eq(count, 5); eq(known, 5)
+	for _, c in pairs(map) do if c[CT.TOWN_BUILDING] then c[CT.TOWN_BUILDING].town = nil end end
+	set, count, known = world.townsIn(100, 50, 100)
+	eq(next(set), nil); eq(count, 5); eq(known, 0)
+	eq(world.builtAt(500), 99000); eq(world.builtAt(540), nil)
+	eq(select(2, world.builtAt(12345)), "gone"); eq(select(2, world.builtAt(501)), "gone", "no town building")
+	-- one building whose read raises: the others are read all the same
+	local get = api.engine.getComponent
+	api.engine.getComponent = function(e, ct)
+		if e == 510 then error("bad entity") end
+		return get(e, ct)
+	end
+	local ok, err = pcall(function()
+		r = world.scanBuilt({ 500, 510, 530 }, 0, 100000)
+		eq(r.n, 3); eq(r.read, 2); eq(#r.hits, 2)
+		eq(select(2, world.builtAt(510)), "unreadable")
+	end)
+	api.engine.getComponent = get
+	-- the circle cannot be listed: nil, not "no town"
+	local find = api.engine.util.octree.findEntitiesInCircle
+	api.engine.util.octree.findEntitiesInCircle = function() error("no") end
+	eq(world.townsIn(100, 50, 100), nil)
+	api.engine.util.octree.findEntitiesInCircle = find
+	api.engine.system.townBuildingSystem = nil
+	if not ok then error(err, 0) end
+end)
+
+test("world: the watch's read names the sites it could not read", function()
+	siteScene()
+	local _, _, info = world.readSites(0, 0, 300, world.gameTime())
+	eq(#info.unread, 1); eq(info.unread[1], 520, "a site with no box")
 end)
 
 test("game: listMs and readMs time the listing and the reads, together within ms", function()
@@ -738,6 +805,7 @@ local function newState()
 	function st:get() return self.v end
 	function st:set(v) self.v = v end
 	function st:hasEventSubscriptions() return #self.subs > 0 end
+	function st:subscribeToNoEvents() self.subs = {} end
 	function st:subscribeToEvent(name) self.subs[#self.subs + 1] = name end
 	return st
 end
@@ -766,7 +834,7 @@ test("script: subscribes, adds, rebuilds and logs a dump; no guiUpdate (the wind
 	eq(gs.guiUpdateScript, nil); eq(fns.guiUpdate, nil)
 	local state = newState()
 	fns.update(nil, state, 0)
-	eq(#state.subs, 9); truthy(state.v)
+	eq(#state.subs, 10); truthy(state.v)
 	-- one town building in each quadrant: R, C, I, R by capacity
 	addBuilding(500, 100, 100, 0, 40, 1000)
 	addBuilding(510, -100, 100, 1, 30, 1000)
@@ -814,6 +882,100 @@ test("script: subscribes, adds, rebuilds and logs a dump; no guiUpdate (the wind
 	env.print = nil
 	print = realPrint
 	eq(#printed, 1); truthy(printed[1]:find("^%[EasyZoning%] dump"))
+end)
+
+-- the names of game.EVENTS, sorted, as one string
+local function eventNames()
+	local names = {}
+	for _, name in pairs(require(P .. "game.lua").EVENTS) do names[#names + 1] = name end
+	table.sort(names)
+	return names
+end
+local function sortedSubs(state)
+	local out = {}
+	for i, name in ipairs(state.subs) do out[i] = name end
+	table.sort(out)
+	return table.concat(out, ",")
+end
+-- counts the calls that change the subscriptions
+local function countSubCalls(state)
+	local calls = { n = 0 }
+	for _, k in ipairs({ "subscribeToNoEvents", "subscribeToEvent" }) do
+		local real = state[k]
+		state[k] = function(...) calls.n = calls.n + 1; return real(...) end
+	end
+	return calls
+end
+
+test("script: the subscriptions end as EVENTS, each once, from an old set, a full one or none; then no call", function()
+	local names = eventNames()
+	local want = table.concat(names, ",")
+	-- a save from before the last event was added: all but one
+	local old = {}
+	for _, name in ipairs(names) do
+		if name ~= "hummer_easy_zoning.addDrawn" then old[#old + 1] = name end
+	end
+	eq(#old, #names - 1)
+	local full = {}
+	for i, name in ipairs(names) do full[i] = name end
+	for tag, subs in pairs({ old = old, full = full, none = {} }) do
+		resetMap(); addCross()
+		local a = loadContent("game_mechanics/easy_zoning/zoning.script.lua").data()
+		local b = loadContent("game_mechanics/easy_zoning/zoning.script.lua").data()
+		local state = newState()
+		state.subs = subs
+		local calls = countSubCalls(state)
+		a.update(nil, state, 0)
+		eq(sortedSubs(state), want, tag)
+		truthy(calls.n > 0, tag .. ": registered")
+		-- done once: not again, neither here nor in another Lua state
+		calls.n = 0
+		a.update(nil, state, 1); b.update(nil, state, 1); b.update(nil, state, 0)
+		eq(calls.n, 0, tag .. ": nothing called again")
+		-- an event does not register either
+		b.handleEvent(nil, state, "", 0, "hummer_easy_zoning.remove", { id = 99 })
+		eq(calls.n, 0, tag)
+	end
+	-- the mark says done, the engine has none: registered again
+	resetMap(); addCross()
+	local fns = loadContent("game_mechanics/easy_zoning/zoning.script.lua").data()
+	local state = newState()
+	fns.update(nil, state, 0)
+	state.subs = {}
+	fns.update(nil, state, 0)
+	eq(sortedSubs(state), want, "none left in the engine")
+end)
+
+test("script: a registration that raises leaves the watch and the save of that update alone and is tried again", function()
+	for _, bad in ipairs({ "subscribeToNoEvents", "subscribeToEvent" }) do
+		resetMap(); addCross()
+		local env = loadContent("game_mechanics/easy_zoning/zoning.script.lua")
+		local fns = env.data()
+		env.print = function() end
+		local state = newState()
+		state.subs = { "hummer_easy_zoning.add" }
+		local real = state[bad]
+		state[bad] = function() error("not now") end
+		fns.update(nil, state, 0)
+		fns.handleEvent(nil, state, "", 0, "hummer_easy_zoning.addN", { p1 = { 330, 10 }, p2 = { 390, 80 } })
+		addBuilding(600, 360, 40, 1, 10, 100000)
+		local saveN = state.v.saveN
+		fns.update(nil, state, 1)
+		eq(state.v.stats.removed, 1, bad .. ": the watch went on")
+		eq(state.v.saveN, saveN + 1, bad .. ": saved")
+		truthy(state.v.diag.errors > 0, bad .. ": counted")
+		-- works again: the next update registers
+		state[bad] = real
+		fns.update(nil, state, 1)
+		eq(sortedSubs(state), table.concat(eventNames(), ","), bad)
+	end
+	-- no way to clear and nothing registered: registered straight away
+	resetMap(); addCross()
+	local fns = loadContent("game_mechanics/easy_zoning/zoning.script.lua").data()
+	local state = newState()
+	state.subscribeToNoEvents = nil
+	fns.update(nil, state, 0)
+	eq(sortedSubs(state), table.concat(eventNames(), ","))
 end)
 
 -- get and set copy the table: the cache must know the copy by saveN
@@ -999,6 +1161,71 @@ test("script: a removal sent by one Lua state is not sent again by another withi
 	end
 	tick(b)
 	eq(state.v.stats.removed, 2, "sent again RESEND_AFTER s later")
+end)
+
+-- the whole way with world.lua: a wrong use finished before the town's look
+-- goes, by whichever Lua state updates then, and what stood before stays
+test("script: town by town through world.lua, with and without SCAFFOLD, two Lua states in turn", function()
+	for _, scaffold in ipairs({ false, true }) do
+		resetMap(); addCross(); townSystem()
+		CT.SCAFFOLD = scaffold and 9 or nil
+		local ok, err = pcall(function()
+			local a = loadContent("game_mechanics/easy_zoning/zoning.script.lua").data()
+			local b = loadContent("game_mechanics/easy_zoning/zoning.script.lua").data()
+			local state = copyState()
+			local g, k = map[WORLD][CT.GAME_TIME], 0
+			local function run(sec)
+				for _ = 1, sec * 5 do
+					g.gameTime = g.gameTime + 200
+					k = k + 1;
+					(k % 2 == 0 and a or b).update(nil, state, 0.2)
+				end
+			end
+			addBuilding(500, 100, 100, 0, 40, 48000)
+			addBuilding(510, 110, 100, 1, 40, 60000)
+			a.update(nil, state, 0)
+			a.handleEvent(nil, state, "", 0, "hummer_easy_zoning.addDrawn",
+				{ use = "R", poly = { { 50, 50 }, { 250, 50 }, { 250, 250 }, { 50, 250 } } })
+			run(10)
+			eq(state.v.watchRun.mode, "town"); eq(state.v.watchRun.why, nil)
+			-- begun and finished between two looks: no scaffold, its age (told
+			-- without SCAFFOLD) past NEW_BUILDING_AGE when it is looked at
+			addBuilding(520, 120, 100, 1, 40, g.gameTime)
+			local n = #sentCmds
+			for _ = 1, 40 do
+				run(1)
+				if #sentCmds > n then break end
+			end
+			eq(#sentCmds, n + 1); eq(sentCmds[n + 1].p.remove, 520)
+			map[520] = nil
+			run(60)
+			eq(#sentCmds, n + 1, "nothing else goes"); eq(state.v.stats.removed, 1)
+			eq(state.v.diag.errors, 0, tostring(state.v.diag.lastError))
+			eq(next(state.v.pending), nil)
+		end)
+		CT.SCAFFOLD, api.engine.system.townBuildingSystem = nil, nil
+		if not ok then error(err, 0) end
+	end
+end)
+
+test("script: the time of the saves is in the watch's sums, whichever Lua state saved", function()
+	resetMap(); addCross()
+	local us = 0
+	api.type.Clock = { new = function() return { getTime = function() us = us + 500; return us end } end }
+	package.loaded[P .. "world.lua"] = nil
+	local ok, err = pcall(function()
+		local a = loadContent("game_mechanics/easy_zoning/zoning.script.lua").data()
+		local b = loadContent("game_mechanics/easy_zoning/zoning.script.lua").data()
+		local state = copyState()
+		for i = 1, 10 do (i % 2 == 0 and a or b).update(nil, state, 0) end
+		-- a save is timed after it is made: each Lua state's last one is
+		-- added by its next
+		local r = state.v.watchSum.save
+		eq(r.n, 8); eq(r.ms, 4); eq(r.max, 0.5)
+	end)
+	api.type.Clock = nil
+	package.loaded[P .. "world.lua"] = world
+	if not ok then error(err, 0) end
 end)
 
 test("script: diag with a copying get counts the hits on saveN, not rereads", function()
@@ -4511,8 +4738,8 @@ test("probe ext: migrate reads the offer; state has migrated; e2e.migrate sends 
 	eq(C.state.run({}, ctx).migrated.answer, "skip")
 	-- the sends are read in an e2e (a removal sent twice, or not forgotten)
 	eq(next(C.state.run({}, ctx).sent), nil)
-	s.sent["101"] = 12.5
-	eq(C.state.run({}, ctx).sent["101"], 12.5)
+	s.sent["101@-"] = 12.5
+	eq(C.state.run({}, ctx).sent["101@-"], 12.5)
 	local why
 	r, why = C["e2e.migrate"].run({ answer = "maybe" }, ctx)
 	eq(r, nil); truthy(why:find("add, skip or none"))
@@ -4524,6 +4751,29 @@ test("probe ext: migrate reads the offer; state has migrated; e2e.migrate sends 
 	ctx = fakeCtx()
 	r, why = C["ui.migrate"].run({ answer = "none" }, ctx)
 	eq(r, nil); truthy(why:find("add or skip"), why)
+end)
+
+test("probe ext: state shows the watch; e2e.watch sends the way, the shift, or both", function()
+	local ext, _, setState = loadExt()
+	local C = ext.commands
+	local zones = require("hummer_easy_zoning::/easy_zoning/zones.lua")
+	local s = zones.newState()
+	s.pending = { ["5@7"] = { e = 5, built = 7, sends = 9 } }
+	s.towns = { ["77"] = { phase = 800, seen = 1, next = 2 } }
+	setState(s)
+	local v = C.state.run({}, fakeCtx()).watch
+	eq(v.pending, 1); eq(v.slow, 1); eq(v.towns[1].town, "77"); eq(v.chosen, "auto")
+	eq(C.state.run({}, fakeCtx()).pending["5@7"].e, 5)
+	local ctx = fakeCtx()
+	C["e2e.watch"].run({ mode = "circle" }, ctx)
+	eq(ctx.sent[1].event, "hummer_easy_zoning.e2e.watch"); eq(ctx.sent[1].param.mode, "circle"); eq(ctx.sent[1].param.shift, nil)
+	ctx = fakeCtx()
+	C["e2e.watch"].run({ shift = 12000 }, ctx)
+	eq(ctx.sent[1].param.shift, 12000)
+	ctx = fakeCtx()
+	local r, why = C["e2e.watch"].run({ mode = "fast" }, ctx)
+	eq(r, nil); truthy(why:find("auto, town or circle"), why); eq(#ctx.sent, 0)
+	eq(C["e2e.watch"].tag, "changes"); eq(C.state.tag, "reads")
 end)
 
 test("content: no function the game's Lua lacks", function()

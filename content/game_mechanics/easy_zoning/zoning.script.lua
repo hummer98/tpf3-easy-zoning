@@ -15,6 +15,7 @@ local function loadMods()
 			game = require(P .. "game.lua"),
 			world = require(P .. "world.lua"),
 			zones = require(P .. "zones.lua"),
+			patrol = require(P .. "patrol.lua"),
 		}
 	end)
 	if ok then
@@ -96,12 +97,29 @@ local function guarded(fn, ...)
 	return ok
 end
 
-local function subscribe(m, state)
-	if state:hasEventSubscriptions() then return end
-	local names = {}
-	for _, name in pairs(m.game.EVENTS) do names[#names + 1] = name end
-	table.sort(names)
-	for _, name in ipairs(names) do state:subscribeToEvent(name) end
+-- Registers for the events of game.EVENTS. The subscriptions go into the
+-- save, so a save begun before an event was added lacks its name, and the
+-- event never comes. The names registered cannot be read here (only whether
+-- there are any), and what a second subscribeToEvent of one name does is
+-- not known: so all are taken off and each is put on once. The list put on
+-- is kept in the state (s.subscribed), where every Lua state sees it, so
+-- this is done once per list, not on every update or load.
+-- Guarded by itself: a call that raises leaves the rest of the update to
+-- run, and the next update tries again.
+local function subscribe(m, state, s)
+	guarded(function()
+		local names = {}
+		for _, name in pairs(m.game.EVENTS) do names[#names + 1] = name end
+		table.sort(names)
+		local list = table.concat(names, ",")
+		if s.subscribed == list and state:hasEventSubscriptions() then return end
+		s.subscribed = nil
+		local ok, err = pcall(function() state:subscribeToNoEvents() end)
+		-- not taken off: a name still there would be put on a second time
+		if not ok and state:hasEventSubscriptions() then error(err, 0) end
+		for _, name in ipairs(names) do state:subscribeToEvent(name) end
+		s.subscribed = list
+	end)
 end
 
 -- The state as last loaded or saved. In the game (build 40464) get gave
@@ -142,11 +160,19 @@ local function current(m, state)
 	return cur
 end
 
-local function save(state, s)
+-- the time of a save is known only after it, so it goes into the sums of
+-- the watch (game.watchView) with this Lua state's next one
+local saveMs = nil
+
+local function save(m, state, s)
+	if saveMs then m.patrol.addMs(s, "save", saveMs); saveMs = nil end
 	s.saveN = (type(s.saveN) == "number" and s.saveN or 0) + 1
 	diag.saves = diag.saves + 1
 	s.diag = diagCopy()
+	local t0 = m.world.micros()
 	state:set(s)
+	local t1 = t0 and m.world.micros()
+	if t1 then saveMs = (t1 - t0) / 1000 end
 	savedN, savedRev = s.saveN, s.revision
 end
 
@@ -156,7 +182,7 @@ local function update(_userParams, state, dt)
 	if not m then return end
 	guarded(function()
 		local s = current(m, state)
-		subscribe(m, state)
+		subscribe(m, state, s)
 		-- what changed beyond the clocks (its return) no longer decides
 		-- the save: see below
 		-- the removals sent are in s (s.sent), not here: the next update
@@ -172,7 +198,7 @@ local function update(_userParams, state, dt)
 		-- what is not set is taken back before the next update, so every
 		-- tick is saved, not only one that changed more than the clocks.
 		-- Saved while paused too, as the towns script does.
-		save(state, s)
+		save(m, state, s)
 	end)
 end
 
@@ -186,7 +212,7 @@ local function handleEvent(_userParams, state, _src, _id, name, param)
 	if not m then return end
 	guarded(function()
 		local s = current(m, state)
-		if m.game.handle(s, name, param, m.world, print) ~= nil then save(state, s) end
+		if m.game.handle(s, name, param, m.world, print) ~= nil then save(m, state, s) end
 	end)
 end
 

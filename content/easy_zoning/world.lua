@@ -241,7 +241,7 @@ function world.readBuilding(entity, now, hasScaffold)
 	end
 	if not geom.finite(b.x) or not geom.finite(b.y) then return nil end
 	local built = call(function() return tb.timeBuilt end)
-	if type(built) == "number" then b.built = built end
+	if geom.finite(built) then b.built = built end
 	b.site = world.site(entity, tb, now, hasScaffold)
 	return b
 end
@@ -265,10 +265,11 @@ end
 -- Without SCAFFOLD (a build whose ComponentType has no such entry), or
 -- when its listing fails (then this read would see no site at all), every
 -- town building is listed and its site told as world.site does.
--- The third value: { listUs, readUs } (the circle's listing and the reads
--- after it, nil without a clock).
+-- The third value: { listUs, readUs, unread } (the circle's listing and the
+-- reads after it, nil without a clock; the entities of the sites that could
+-- not be read whole).
 function world.readSites(x, y, r, now)
-	local out, info = {}, {}
+	local out, info = {}, { unread = {} }
 	local t0 = world.micros()
 	local hasScaffold = scaffoldType()
 	local list, byScaffold
@@ -290,12 +291,129 @@ function world.readSites(x, y, r, now)
 		if site then
 			local b = world.readBuilding(e, now, hasScaffold)
 			if b and b.site then out[#out + 1] = b end
+			if b == nil then info.unread[#info.unread + 1] = e end
 		end
 	end
 	local t2 = t1 and world.micros()
 	if t1 then info.listUs = t1 - t0 end
 	if t2 then info.readUs = t2 - t1 end
 	return out, #list, info
+end
+
+-- The town buildings of every town: { [tostring(town)] = the engine's list,
+-- as it comes }, how many towns; nil when it cannot be read. The lists are
+-- for scanBuilt within the same update only.
+function world.townMap()
+	local out, n = {}, 0
+	local ok = call(function()
+		for town, list in pairs(api.engine.system.townBuildingSystem.getTown2BuildingMap()) do
+			out[tostring(town)] = list
+			n = n + 1
+		end
+		return true
+	end)
+	if not ok then return nil end
+	return out, n
+end
+
+-- Runs fn(e, tb) for the TownBuilding of every entity of list (plain or the
+-- engine's) that has one; how many entities there were. One pcall around
+-- them all, as it is run over every building of a town; when one of them
+-- raises, all again with a pcall each.
+local function eachTownBuilding(list, fn)
+	local get, name, n
+	local ok = pcall(function()
+		get, name, n = api.engine.getComponent, api.type.ComponentType.TOWN_BUILDING, 0
+		for _, e in pairs(list) do
+			n = n + 1
+			local tb = get(e, name)
+			if tb ~= nil then fn(e, tb) end
+		end
+	end)
+	if ok then return n, true end
+	return nil, false
+end
+
+-- how many there were, nil when the list itself cannot be gone through
+local function eachGuarded(list, fn)
+	local n = 0
+	local ok = call(function()
+		for _, e in pairs(list) do
+			n = n + 1
+			call(function()
+				local tb = comp(e, "TOWN_BUILDING")
+				if tb ~= nil then fn(e, tb) end
+			end)
+		end
+		return true
+	end)
+	return ok and n or nil
+end
+
+-- When the town buildings of list were begun: { n (entities, nil when the
+-- list cannot be gone through), read (those
+-- whose timeBuilt is a number, 0 too), newest (the latest above 0 and not
+-- after now), hits = { { entity, timeBuilt } } (begun at from or later, the
+-- earliest first) }. Reads nothing but timeBuilt.
+function world.scanBuilt(list, from, now)
+	local out
+	local function one(e, tb)
+		local t = tb.timeBuilt
+		if not geom.finite(t) then return end
+		out.read = out.read + 1
+		if t > 0 and (now == nil or t <= now) and (out.newest == nil or t > out.newest) then out.newest = t end
+		if t >= from then out.hits[#out.hits + 1] = { e, t } end
+	end
+	out = { read = 0, hits = {} }
+	local n, ok = eachTownBuilding(list, one)
+	if not ok then
+		out = { read = 0, hits = {} }
+		n = eachGuarded(list, one)
+	end
+	out.n = n
+	table.sort(out.hits, function(a, b)
+		if a[2] ~= b[2] then return a[2] < b[2] end
+		return a[1] < b[1]
+	end)
+	return out
+end
+
+-- The towns with a building in the circle: { [tostring(town)] = true }, the
+-- buildings there, how many of them named a town; nil when the circle
+-- cannot be listed.
+function world.townsIn(x, y, r)
+	local list, ok = world.inCircle(x, y, r, "TOWN_BUILDING")
+	if not ok then return nil end
+	local set, known
+	local function one(_, tb)
+		local t = tb.town
+		if type(t) == "number" and t >= 0 then
+			set[tostring(t)] = true
+			known = known + 1
+		end
+	end
+	set, known = {}, 0
+	local _, all = eachTownBuilding(list, one)
+	if not all then
+		set, known = {}, 0
+		eachGuarded(list, one)
+	end
+	return set, #list, known
+end
+
+-- a town building's timeBuilt (nil when it is not a number), and why there
+-- is none to read: "gone" (no such building now) or "unreadable" (the read
+-- raised: it may work the next time)
+function world.builtAt(e)
+	local ok, tb = pcall(function()
+		if not api.engine.entityExists(e) then return nil end
+		return api.engine.getComponent(e, api.type.ComponentType.TOWN_BUILDING)
+	end)
+	if not ok then return nil, "unreadable" end
+	if tb == nil then return nil, "gone" end
+	local built = call(function() return tb.timeBuilt end)
+	if not geom.finite(built) then built = nil end
+	return built
 end
 
 -- microseconds from api.type.Clock, for timing the watch (os.clock is

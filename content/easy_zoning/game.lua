@@ -1,6 +1,7 @@
 -- What the game script does: the events
--- of the window and of the probe, the watch that removes town buildings of
--- the wrong use while they are being built, the queue of streets that get
+-- of the window and of the probe, the removal of town buildings of the
+-- wrong use (found town by town in patrol.lua, or zone by zone here while
+-- that cannot be used), the queue of streets that get
 -- the blocker beside an N zone, and the drawing of the zones on the ground.
 --
 -- Every game call goes through `w` (world.lua, or a stand-in in the unit
@@ -11,6 +12,7 @@ local make = require "hummer_easy_zoning::/easy_zoning/make.lua"
 local input = require "hummer_easy_zoning::/easy_zoning/input.lua"
 local zones = require "hummer_easy_zoning::/easy_zoning/zones.lua"
 local migrate = require "hummer_easy_zoning::/easy_zoning/migrate.lua"
+local patrol = require "hummer_easy_zoning::/easy_zoning/patrol.lua"
 
 local game = {}
 
@@ -30,6 +32,7 @@ game.EVENTS = {
 	remove = "hummer_easy_zoning.remove",
 	dump = "hummer_easy_zoning.e2e.dump",
 	migrate = "hummer_easy_zoning.migrate",
+	watch = "hummer_easy_zoning.e2e.watch",
 }
 
 -- zones taken from one migrate event at most (a bound on
@@ -38,7 +41,8 @@ game.EVENTS = {
 game.MIGRATE_MAX = migrate.MAX_ZONES
 game.MIGRATE_POINTS = migrate.MAX_POINTS
 
--- seconds of simulation between two looks for buildings being built
+-- seconds of simulation between two sendings of removals, and between two
+-- looks zone by zone
 game.WATCH_INTERVAL = 1
 -- removals sent per look at most: a big zone over a growing town would
 -- otherwise send dozens of proposals in one frame
@@ -334,18 +338,31 @@ function game.edit(s, op, param, w)
 	local p = pointOf(param.p)
 	local net
 	if param.snap == true and p then net = w.readNet(p[1], p[2], game.SNAP_NET_R) end
+	local now, others = w.gameTime(), {}
 	local last = zones.edit(s, param.id, op,
-		{ i = param.i, j = param.j, p = p or param.p, snap = param.snap == true, rev = param.rev }, net)
+		{ i = param.i, j = param.j, p = p or param.p, snap = param.snap == true, rev = param.rev }, net,
+		function(z, polys) others = patrol.changing(s, w, z, polys, now) end)
 	if last.ok then
+		patrol.changed(s, w, zones.find(s, param.id), others, now)
 		local z = zones.find(s, param.id)
 		if z and z.kind == "auto" then
 			-- the buildings counted again in the new shapes (the uses stay)
 			local c = zones.circleOfZone(z, 0)
 			if c then
-				zones.recount(z, assign.count(zones.polysOf(z), w.readBuildings(c.x, c.y, c.r, w.gameTime())))
+				zones.recount(z, assign.count(zones.polysOf(z), w.readBuildings(c.x, c.y, c.r, now)))
 			end
 		end
 	end
+	return last
+end
+
+function game.remove(s, param, w)
+	local z = zones.find(s, param.id)
+	if not z then return zones.remove(s, param.id) end
+	local now = w.gameTime()
+	local others = patrol.changing(s, w, z, nil, now)
+	local last = zones.remove(s, param.id)
+	patrol.changed(s, w, nil, others, now)
 	return last
 end
 
@@ -391,12 +408,71 @@ local function countKeys(v)
 	return n
 end
 
+-- For the tests only (no part of the window sends it): the way the watch
+-- goes, and the towns' looks put off their turn, to see that a building
+-- found late is found all the same. param: { mode = "auto" | "town" |
+-- "circle", shift = ms }, what is left out stays. The sums start again, so
+-- a measurement reads its own stretch.
+local WATCH_MODES = { auto = true, town = true, circle = true }
+
+function game.setWatch(s, param, w)
+	local shift = num(param.shift)
+	if (param.mode ~= nil and not WATCH_MODES[param.mode]) or (param.shift ~= nil and not shift) then
+		return zones.refuse(s, "bad_param", { op = "watch" })
+	end
+	if param.mode ~= nil then s.watchMode = param.mode ~= "auto" and param.mode or nil end
+	if shift then
+		s.watchShift = shift ~= 0 and shift or nil
+		patrol.reschedule(s, w.gameTime())
+	end
+	s.watchSum = nil
+	s.last = { ok = true, op = "watch", mode = s.watchMode or "auto", shift = s.watchShift or 0, t = s.t }
+	return s.last
+end
+
+-- The watch as the probe reads it (state and dump; docs/e2e.md): the last
+-- watch zone by zone (s.watchStat's fields, its t tells when), and
+--   mode "town" | "circle" (nil before the first update), why (why not by
+--   towns), chosen ("auto" or what the test event set), shift
+--   last { t, ms, towns, buildings, begun }: the last look at the towns
+--   towns { { town, phase, seen, next } } (ms of game time)
+--   pending, slow, fresh: buildings waiting, those tried slowly, zones to
+--   be looked at
+--   sums part -> { n, ms, max } over seconds; perSecond: ms of the whole
+--   watch a second of game time
+function game.watchView(s)
+	local v = {}
+	for k, x in pairs(type(s.watchStat) == "table" and s.watchStat or {}) do v[k] = x end
+	local run = type(s.watchRun) == "table" and s.watchRun or {}
+	v.mode, v.why, v.retry = run.mode, run.why, run.retry
+	v.chosen, v.shift = s.watchMode or "auto", s.watchShift or 0
+	v.last = s.townStat
+	v.towns = {}
+	for k, t in pairs(type(s.towns) == "table" and s.towns or {}) do
+		if type(t) == "table" then
+			v.towns[#v.towns + 1] = { town = k, phase = t.phase, seen = t.seen, next = t.next }
+		end
+	end
+	table.sort(v.towns, function(a, b) return tostring(a.town) < tostring(b.town) end)
+	local c = patrol.counts(s)
+	v.pending, v.slow = c.pending, c.slow
+	v.fresh = type(s.fresh) == "table" and #s.fresh or 0
+	local sums = type(s.watchSum) == "table" and s.watchSum or nil
+	if sums then
+		v.sums = {}
+		for k, r in pairs(sums) do if type(r) == "table" then v.sums[k] = r end end
+		v.seconds = (tonumber(s.t) or 0) - (tonumber(sums.from) or 0)
+		if v.seconds > 0 and type(sums.watch) == "table" then v.perSecond = sums.watch.ms / v.seconds end
+	end
+	return v
+end
+
 -- what the probe's dump writes: the zones in short, the counts, the queue;
 -- of s.sent and sentOnce only how many buildings they hold
 function game.dumpView(s)
 	return { revision = s.revision, t = s.t, clock = s.clock, zones = zones.summary(s), stats = s.stats,
 		queue = #s.queue, waiting = zones.waitCount(s), wait = s.wait, edges = s.edges, skip = s.skip,
-		last = s.last, saveN = s.saveN, diag = s.diag, watch = s.watchStat, build = s.build,
+		last = s.last, saveN = s.saveN, diag = s.diag, watch = game.watchView(s), build = s.build,
 		sent = countKeys(s.sent), sentOnce = countKeys(s.sentOnce), watchLocal = s.watchLocal }
 end
 
@@ -406,7 +482,7 @@ function game.handle(s, name, param, w, log)
 	if type(param) ~= "table" then param = {} end
 	local E = game.EVENTS
 	local last
-	local areasBefore = #s.areas
+	local areasBefore, zonesBefore = #s.areas, #s.zones
 	if name == E.add then
 		last = game.addAuto(s, param, w)
 	elseif name == E.addN then
@@ -420,9 +496,11 @@ function game.handle(s, name, param, w, log)
 	elseif name == E.delPoint then
 		last = game.edit(s, "delPoint", param, w)
 	elseif name == E.remove then
-		last = zones.remove(s, param.id)
+		last = game.remove(s, param, w)
 	elseif name == E.migrate then
 		last = game.migrate(s, param)
+	elseif name == E.watch then
+		last = game.setWatch(s, param, w)
 	elseif name == E.dump then
 		if log then log("[EasyZoning] dump " .. game.encode(game.dumpView(s))) end
 		s.dumps = (s.dumps or 0) + 1
@@ -431,6 +509,7 @@ function game.handle(s, name, param, w, log)
 	else
 		return nil
 	end
+	if #s.zones > zonesBefore then patrol.added(s, w, zonesBefore, w.gameTime()) end
 	-- the probe matches its command to the answer by seq
 	if param.seq ~= nil then last.seq = param.seq end
 	-- an N zone added, edited or removed leaves its place in s.areas: its
@@ -541,7 +620,7 @@ local function addInfo(sum, info)
 end
 
 -- The sends this Lua state made itself, in the module and not in the saved
--- state: { mark, seen = { [tostring(entity)] = { t, x, y, built } },
+-- state: { mark, seen = { [zones.sendKey] = { t, x, y, built } },
 -- sent, again, unlogged, unloggedAll, logFrom, logged }. A state taken back to an old copy loses its s.sent,
 -- sentOnce and stats.sends together; this table keeps them, so a send again
 -- to the same building within SENT_REMEMBER is counted in again here. The
@@ -618,8 +697,27 @@ local function logSend(w, s, mine, k, b, now, again)
 	mine.unlogged = 0
 end
 
--- removes the buildings being built where a zone says they do not belong.
--- The removals sent are kept in s.sent (tostring(entity) -> s.t), in the
+-- the records of the sends made whole and the old ones forgotten, so they
+-- do not grow with every removed building (one gone since is forgotten the
+-- same way). Returns stats.sends.
+local function readySends(s)
+	if type(s.sent) ~= "table" then s.sent = {} end
+	if type(s.sentOnce) ~= "table" then s.sentOnce = {} end
+	local sends = s.stats.sends
+	if type(sends) ~= "table" then sends = {}; s.stats.sends = sends end
+	for _, k in ipairs({ "sent", "held", "again" }) do
+		if type(sends[k]) ~= "number" then sends[k] = 0 end
+	end
+	for k, at in pairs(s.sent) do
+		if type(at) ~= "number" or s.t - at >= game.RESEND_AFTER then s.sent[k] = nil end
+	end
+	forgetOld(s.sentOnce, s.t)
+	forgetOld(game.mine.seen, s.t)
+	return sends
+end
+
+-- Sends one removal and records it; whether it was sent.
+-- The removals sent are kept in s.sent (zones.sendKey -> s.t), in the
 -- saved state: the game runs update in many Lua states in turn, and a
 -- record in one state's module variables let the next state send the same
 -- removal again a second later (and count it again in stats.removed).
@@ -630,31 +728,40 @@ end
 -- log line is the record of the removal itself, the one thing left when
 -- another Lua state sent the same building from an old copy of the state,
 -- which neither the state nor this Lua state can see.
-function game.watch(s, w, now)
+local function sendRemoval(s, w, now, sends, b, why, at)
+	if not w.removeBuilding(b) then return false end
+	local mine, once = game.mine, s.sentOnce
+	local k = zones.sendKey(b.entity, b.built)
+	s.sent[k] = s.t
+	if sameBuilding(once[k], b) then sends.again = sends.again + 1 end
+	once[k] = sendRecord(b, s.t)
+	sends.sent = sends.sent + 1
+	local again = sameBuilding(mine.seen[k], b)
+	mine.seen[k] = sendRecord(b, s.t)
+	mine.sent = mine.sent + 1
+	if again then mine.again = mine.again + 1 end
+	logSend(w, s, mine, tostring(b.entity), b, now, again)
+	noteMine(s, mine)
+	zones.removed(s, b, why, at)
+	return true
+end
+
+-- The watch zone by zone: removes the buildings being built where a zone
+-- says they do not belong. In use while the towns cannot be (patrol.tick);
+-- it sees what is being built only, and its cost grows with the zones.
+-- max: removals sent at most (WATCH_MAX when left out).
+function game.watch(s, w, now, max)
 	if now == nil then now = w.gameTime() end
-	if type(s.sent) ~= "table" then s.sent = {} end
-	if type(s.sentOnce) ~= "table" then s.sentOnce = {} end
-	local sent, once = s.sent, s.sentOnce
-	local sends = s.stats.sends
-	if type(sends) ~= "table" then sends = {}; s.stats.sends = sends end
-	for _, k in ipairs({ "sent", "held", "again" }) do
-		if type(sends[k]) ~= "number" then sends[k] = 0 end
-	end
-	local mine = game.mine
+	max = max or game.WATCH_MAX
+	local sends = readySends(s)
+	local sent = s.sent
 	local t0 = w.micros and w.micros()
 	local n, looked, read, sites = 0, 0, 0, 0
 	local sum = {}
-	-- forget old sends, so the map does not grow with every removed building
-	-- (a building gone since is forgotten the same way)
-	for k, at in pairs(sent) do
-		if type(at) ~= "number" or s.t - at >= game.RESEND_AFTER then sent[k] = nil end
-	end
-	forgetOld(once, s.t)
-	forgetOld(mine.seen, s.t)
 	local turn = #s.zones > 0 and watchTurn(s) or {}
 	for _, z in ipairs(turn) do
 		-- WATCH_MAX reached: this zone is taken first on the next watch
-		if n >= game.WATCH_MAX then break end
+		if n >= max then break end
 		local c = zones.circleOfZone(z, 0)
 		local stopped = false
 		if c then
@@ -663,24 +770,13 @@ function game.watch(s, w, now)
 			addInfo(sum, info)
 			sites = sites + #list
 			for _, b in ipairs(list) do
-				if n >= game.WATCH_MAX then stopped = true; break end
-				local k = tostring(b.entity)
+				if n >= max then stopped = true; break end
+				local k = zones.sendKey(b.entity, b.built)
 				if b.site and sent[k] and s.t - sent[k] < game.RESEND_AFTER then
 					sends.held = sends.held + 1
 				elseif b.site then
 					local why, at = zones.toRemove(s, b)
-					if why and w.removeBuilding(b) then
-						sent[k] = s.t
-						if sameBuilding(once[k], b) then sends.again = sends.again + 1 end
-						once[k] = sendRecord(b, s.t)
-						sends.sent = sends.sent + 1
-						local again = sameBuilding(mine.seen[k], b)
-						mine.seen[k] = sendRecord(b, s.t)
-						mine.sent = mine.sent + 1
-						if again then mine.again = mine.again + 1 end
-						logSend(w, s, mine, k, b, now, again)
-						noteMine(s, mine)
-						zones.removed(s, b, why, at)
+					if why and sendRemoval(s, w, now, sends, b, why, at) then
 						n = n + 1
 					end
 				end
@@ -715,6 +811,7 @@ function game.watch(s, w, now)
 			st.readMs and string.format("%.1f", st.readMs) or "-"))
 	end
 	s.watchStat = st
+	patrol.addMs(s, "circles", ms)
 	return n
 end
 
@@ -771,10 +868,11 @@ function game.sweep(s, w)
 			if z.kind == "N" and z.clear == true then circles[#circles + 1] = zones.nArea(z.poly) end
 		end
 	end
+	local queued = #circles > 0 and zones.queuedIds(s) or nil
 	for _, c in ipairs(circles) do
 		if c and geom.finite(c.x) and geom.finite(c.y) and geom.finite(c.r) then
 			for _, e in ipairs(w.inCircle(c.x, c.y, c.r, "BASE_EDGE")) do
-				if zones.enqueue(s, e, s.t) then changed = true end
+				if zones.enqueue(s, e, s.t, queued) then changed = true end
 			end
 		end
 	end
@@ -1000,7 +1098,7 @@ end
 
 -- One update of the game script. dt: simulated seconds, used only to see a
 -- pause and when gameTime cannot be read (game.tick). The removals sent
--- are in s.sent (game.watch). Returns whether anything beyond the
+-- are in s.sent (sendRemoval). Returns whether anything beyond the
 -- clocks (t, clock, nextWatch, nextSweep) changed. The game script saves
 -- after every update all the same: in the game what is not set is taken
 -- back before the next update, the clocks too (B1, docs/e2e.md).
@@ -1008,15 +1106,21 @@ function game.update(s, dt, w)
 	if type(dt) ~= "number" or dt <= 0 then return false end
 	local changed = false
 	local c = game.tick(s, dt, w)
-	if #s.zones > 0 and s.t >= (s.nextWatch or 0) then
-		s.nextWatch = s.t + game.WATCH_INTERVAL
-		if game.watch(s, w, c and c.gameTime) > 0 then changed = true end
-	elseif #s.zones == 0 then
+	if #s.zones > 0 then
+		local now = c and c.gameTime
+		local sends = readySends(s)
+		local n = patrol.tick(s, dt, w, now, { max = game.WATCH_MAX, interval = game.WATCH_INTERVAL,
+			resend = game.RESEND_AFTER,
+			send = function(b, why, at) return sendRemoval(s, w, now, sends, b, why, at) end,
+			circles = function(max) return game.watch(s, w, now, max) end })
+		if n > 0 then changed = true end
+	else
 		-- no zone left: the watch does not run, so it would never forget the
 		-- old sends and they would stay in the save; with no zone none is due
 		if type(s.sent) ~= "table" or next(s.sent) ~= nil then s.sent = {}; changed = true end
 		if type(s.sentOnce) ~= "table" or next(s.sentOnce) ~= nil then s.sentOnce = {}; changed = true end
 		if next(game.mine.seen) ~= nil then game.mine.seen = {} end
+		if patrol.clear(s) then changed = true end
 	end
 	if s.t >= (s.nextSweep or 0) then
 		s.nextSweep = s.t + game.SWEEP_INTERVAL
