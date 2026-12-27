@@ -738,9 +738,9 @@ function zones.verdict(s, b, go, list)
 	local at = judge.locate(list or s.zones, b.x, b.y)
 	if not at.inN and at.zoneId == nil then return nil end
 	local late = go == true or (geom.finite(b.built) and at.since ~= nil and b.built >= at.since)
-	local verdict, why = judge.decide(at.use, b.use, b.site, at.inN, at.nClear, late)
+	local verdict, why = judge.decide(at.use, b.use, b.site, at.inN, at.nClear, late, at.allowed)
 	if verdict == "remove" then return "remove", why, at end
-	if (b.site == true or late) and at.use ~= nil and not USE_KEY[b.use] then return "unknown", nil, at end
+	if (b.site == true or late) and at.use ~= nil and not at.allowed.any and not USE_KEY[b.use] then return "unknown", nil, at end
 	return nil
 end
 

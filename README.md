@@ -44,7 +44,12 @@ let time run and they are.
 - **What the zones do:** in R, C and I zones, buildings of the wrong use
   that start to go up after the zone was made are removed. In an N zone, all
   buildings that start to go up are. This includes those being built when
-  the zone is drawn. Each town is looked at about every 24
+  the zone is drawn. Where R, C and I zones overlap, each of their uses may
+  stay, whichever zone was drawn last: draw R and C over each other for a
+  mixed quarter. So a zone drawn on top does not make that spot, say,
+  industrial only; change the shape of the zone below instead. Overlaps in
+  a game you already have work the same way. N always wins. Each town is
+  looked at about every 24
   seconds of game time, so a building may be finished before it goes; where
   a town grows into a zone far from it, it can take some minutes. Finished
   buildings from before the zone was made (or last changed) stay until the
@@ -147,7 +152,7 @@ the game's staging area for the in-game upload. Versions and releases:
 - **自動配置:** 「自動配置」を押し、交差点の近くでクリックして中心を決め、カーソルを動かして四角の大きさ（中心から辺まで 100〜2000 m、50 m 刻み）を決めて、もう一度クリックします。800 m を超える大きさでは、カーソルを止めるとプレビューが更新されます。四角の向きは、交差点から出る道路のうち、最初の区間がいちばん長いものにそろいます。今ある建物の分布から、エリアを自動的に設定します。四角を道路に沿って 4 つに分け、商業 1・工業 1・住宅 2 の割合にします。自動配置は町に 1 つで、四角の中に商業か工業の建物が無いときは作らず、理由をウィンドウに出します。右クリックか Esc で取り消します。
 - **自分で描く:** 住宅・商業・工業・建設禁止のどれかと、「ドラッグで指定」（矩形）か「ポイントで指定」（多角形。角を順にクリックし、最初の角をもう一度クリックするかダブルクリックで閉じます）を選びます。
 - **区域の編集:** 区域をクリックすると、区域のウィンドウに種類と「削除」が出ます。点のドラッグで移動、辺のダブルクリックで点の追加、点の右クリックで削除ができます。交差点・道路へのスナップは入・切できます。
-- **区域の働き:** 住宅・商業・工業の区域では、区域を作ったあとに建ち始めた、用途に合わない建物を撤去します。建設禁止の区域では、建ち始めた建物をすべて撤去します。どちらも、区域を描いたときに工事中だった建物を含みます。町ごとに、ゲームの時間で約 24 秒に 1 回調べるので、建ち終わってから撤去されることもあります。離れた町が区域まで伸びてきたときは、数分かかることがあります。区域を作る前（区域の形を変えたときは、変える前）に完成していた建物は、町が建て替えるまで残ります。建設禁止の区域を描くときに、区域の中の区画を、建ち終わった建物ごと消すことも選べます（初期設定は切）。面する道路を、車両がいないときに 1 本ずつ、区画なしで作り直します。トラムの線路は消しません。
+- **区域の働き:** 住宅・商業・工業の区域では、区域を作ったあとに建ち始めた、用途に合わない建物を撤去します。建設禁止の区域では、建ち始めた建物をすべて撤去します。どちらも、区域を描いたときに工事中だった建物を含みます。住宅・商業・工業の区域が重なった所では、描いた順に関係なく、重なっている区域のどの用途の建物も残ります。住宅と商業を重ねると、両方が建つ街区になります。上に描いて「ここだけ工業」にはできないので、下の区域の形を直してください。今あるセーブで重ねている所も同じ動きになります。建設禁止の区域は、重なっていても必ず優先されます。町ごとに、ゲームの時間で約 24 秒に 1 回調べるので、建ち終わってから撤去されることもあります。離れた町が区域まで伸びてきたときは、数分かかることがあります。区域を作る前（区域の形を変えたときは、変える前）に完成していた建物は、町が建て替えるまで残ります。建設禁止の区域を描くときに、区域の中の区画を、建ち終わった建物ごと消すことも選べます（初期設定は切）。面する道路を、車両がいないときに 1 本ずつ、区画なしで作り直します。トラムの線路は消しません。
 - **Town Zoning・Smart Zoning からの移行:** それらの MOD の区域があるゲームで Easy Zoning が初めて動いたときに、Easy Zoning の区域として追加するかを 1 回だけ聞きます。追加のあとは、元の MOD を外してください。
 
 ### 互換性

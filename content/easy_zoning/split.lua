@@ -303,8 +303,8 @@ local function trace(net, centerId, c, R, ang, first, k, log, marks)
 			straightCut(line, c, R, ang, marks)
 			return line
 		end
-		-- stop before going round to a node already passed (the plan's
-		-- "the same node twice"): entering it would make the line touch
+		-- stop before going round to a node already passed (why =
+		-- "revisit"): entering it would make the line touch
 		-- itself and the parcel loop round it
 		if best.to == nil or seen[best.to] then
 			log[#log + 1] = { line = k, node = cur, edge = best.id, why = "revisit" }

@@ -7,6 +7,16 @@ All notable changes to Easy Zoning are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
+### Changed
+- Where residential, commercial and industrial zones overlap, buildings of
+  each of those uses may stay, whichever zone was drawn last. Before, only the
+  newest zone counted. No-build zones still always win.
+- A zone drawn on top of another therefore no longer makes that spot, say,
+  industrial only: change the shape of the zone below instead. Overlaps in
+  the games you already have work the same way.
+
 ## [0.1.4] - 2026-12-27
 
 ### Changed
@@ -18,8 +28,9 @@ All notable changes to Easy Zoning are recorded here. The format follows
   that hardly moves leaves it where it is.
 - A right-click deletes the lit corner anywhere on its square; beside the
   square of a lit corner it does nothing.
-- New auto zones have fewer corners: none along a straight street, and in a
-  curve only as many as keep the border on the street.
+- New auto zones have fewer corners: along a straight street there are none
+  between the places where borders meet or end, and in a curve only as many as
+  keep the border on a street that is 7 m wide on each side of its middle.
 
 ### Fixed
 - Over water the mouse was taken to be on the sea bed, so corners there could

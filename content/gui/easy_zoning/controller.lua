@@ -327,7 +327,8 @@ function controller.points(c)
 end
 
 -- The zone drawn on top at p: the newest (largest id) whose polygon holds
--- it, as Smart Zoning's topZoneAt and as judge.locate decides overlaps.
+-- it, as Smart Zoning's topZoneAt. For the click and the colours only: which
+-- buildings may stay where zones overlap does not go by it (judge.locate).
 function controller.zoneAt(c, p)
 	local q = game.pointOf(p)
 	if not q then return nil end
@@ -772,9 +773,8 @@ end
 
 -- The point whose own mark is not drawn while its zone shows the drag's
 -- shape: the grabbed mark stands for it, and one left where the point was
--- looked like a point still there (the user: 「ドラッグ時にドラッグ元の点だけ
--- 残るのもなんとかなりませんか」). nil without a drag, and while an added point
--- is not in the zone yet: d.i is another point's number till then.
+-- looked like a point still there. nil without a drag, and while an added
+-- point is not in the zone yet: d.i is another point's number till then.
 function controller.heldPoint(c)
 	local d = c.drag
 	if not d or (d.fresh and revOf(c) < (tonumber(d.rev) or 0)) then return nil end

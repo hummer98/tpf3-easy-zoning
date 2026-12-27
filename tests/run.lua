@@ -584,7 +584,7 @@ end)
 -- thinner lines (T1-T9; T11 is in run_game.lua)
 ------------------------------------------------------------------------
 
-local before = require("fixtures.split_8e8979f")
+local before = require("fixtures.split_0_1_3")
 
 -- the thinning's record in the trace: the tolerance used and, for each
 -- line, the points before and after
@@ -1276,7 +1276,7 @@ test("judge: every combination of zone use x building use x site x N x clear", f
 	eq(judge.decide(nil, nil, nil, nil), nil)
 end)
 
-test("judge: locate a building: N first, the newest auto zone, outside", function()
+test("judge: locate a building: N first, the newest auto zone's use and id, outside", function()
 	local sq = function(x0, y0, s) return { { x0, y0 }, { x0 + s, y0 }, { x0 + s, y0 + s }, { x0, y0 + s } } end
 	local zones = {
 		{ id = 1, kind = "auto", parcels = { { poly = sq(0, 0, 100), use = "R" }, { poly = sq(100, 0, 100), use = "C" } } },
@@ -4485,6 +4485,342 @@ test("game: removing an N zone forgets the streets left for it", function()
 end)
 
 ------------------------------------------------------------------------
+-- overlapping zones: every use of the zones there may stay (judge.locate's
+-- allowed), whatever the order they were drawn in; N wins
+------------------------------------------------------------------------
+
+-- the rule before (0.1.4), copied: of overlapping auto zones the last in
+-- the list decided alone. The tests below compare with it, so that the
+-- change removes nothing it would have left.
+local function lastZoneVerdict(list, b, go)
+	local isUse = { R = true, C = true, I = true }
+	local inN, use, zoneId, nSince, zSince = false, nil, nil, nil, nil
+	for _, z in ipairs(list) do
+		if z.kind == "N" then
+			if geom.pointInPolygon(b.x, b.y, z.poly) then
+				inN = true
+				if z.since and (nSince == nil or z.since < nSince) then nSince = z.since end
+			end
+		else
+			for _, p in ipairs(z.parcels) do
+				if geom.pointInPolygon(b.x, b.y, p.poly) then
+					zoneId, zSince, use = z.id, z.since, isUse[p.use] and p.use or nil
+					break
+				end
+			end
+		end
+	end
+	if not inN and zoneId == nil then return nil end
+	local since = zSince
+	if inN then since = nSince end
+	local late = go == true or (b.built ~= nil and since ~= nil and b.built >= since)
+	if not (b.site == true or late) then return nil end
+	if inN then return "remove", "N" end
+	if use and isUse[b.use] and use ~= b.use then return "remove", "wrong_use" end
+	if use and not isUse[b.use] then return "unknown" end
+	return nil
+end
+
+-- the uses of the auto zones a point lies in, as a set; any: one of them
+-- has a parcel without a use there. Not by judge.locate, which is tested.
+local function usesAt(list, x, y)
+	local set, any, inN = {}, false, false
+	for _, z in ipairs(list) do
+		if z.kind == "N" then
+			inN = inN or geom.pointInPolygon(x, y, z.poly)
+		else
+			for _, p in ipairs(z.parcels) do
+				if geom.pointInPolygon(x, y, p.poly) then
+					if p.use then set[p.use] = true else any = true end
+					break
+				end
+			end
+		end
+	end
+	return set, any, inN
+end
+
+-- one zone over the whole test square: "R" "C" "I" "N", "-" a parcel
+-- without a use, "." an R zone that lies elsewhere
+local function layer(id, kind, since)
+	local poly = kind == "." and box(500, 0, 600, 100) or box(0, 0, 100, 100)
+	if kind == "N" then return { id = id, kind = "N", poly = poly, since = since } end
+	local use = kind
+	if kind == "-" then use = nil elseif kind == "." then use = "R" end
+	return { id = id, kind = "auto", parcels = { { poly = poly, use = use } }, since = since }
+end
+-- the zones named by the letters, the first drawn first, all of time 1000
+local function stack(letters)
+	local list = {}
+	for k = 1, #letters do list[k] = layer(k, letters:sub(k, k), 1000) end
+	return list
+end
+-- being built, and finished but begun after the zones' time
+local GOING = { { site = true, built = 500 }, { site = false, built = 2000 } }
+
+-- what goes of an R, a C and an I in the overlap: "I" or "" and so on
+local function goes(letters, wantWhy)
+	local out
+	for _, g in ipairs(GOING) do
+		local got = ""
+		for _, use in ipairs({ "R", "C", "I" }) do
+			local b = { x = 50, y = 50, use = use, site = g.site, built = g.built }
+			local act, why = zones.verdict({ zones = stack(letters) }, b)
+			if act == "remove" then got = got .. use; eq(why, wantWhy or "wrong_use", letters) end
+			truthy(act == nil or act == "remove", letters)
+		end
+		if out then eq(got, out, letters .. ": finished as being built") end
+		out = got
+	end
+	return out
+end
+
+test("overlap: where R and C zones overlap both stay and an I goes, in either order (O1, O2)", function()
+	eq(goes("RC"), "I"); eq(goes("CR"), "I")
+	eq(goes("CI"), "R"); eq(goes("IC"), "R")
+	eq(goes("R"), "CI", "a zone alone as before")
+	eq(goes("RR"), "CI", "two of one use as one")
+	-- what stood there before the zones stays, right or not
+	for _, use in ipairs({ "R", "C", "I" }) do
+		eq(zones.verdict({ zones = stack("RC") }, { x = 50, y = 50, use = use, site = false, built = 500 }), nil)
+	end
+	-- the parts beside the overlap: each zone's own use only
+	local list = { layer(1, "R", 1000), layer(2, "C", 1000) }
+	list[2].parcels[1].poly = box(50, 0, 150, 100)
+	local function act(x, use) return (zones.verdict({ zones = list }, { x = x, y = 50, use = use, site = true })) end
+	eq(act(25, "C"), "remove"); eq(act(25, "R"), nil)
+	eq(act(75, "C"), nil); eq(act(75, "R"), nil); eq(act(75, "I"), "remove")
+	eq(act(125, "R"), "remove"); eq(act(125, "C"), nil)
+end)
+
+test("overlap: three zones of R, C and I take nothing, in any order (O2)", function()
+	for _, l in ipairs({ "RCI", "RIC", "CRI", "CIR", "IRC", "ICR" }) do eq(goes(l), "", l) end
+	for _, l in ipairs({ "RRC", "RCR", "CRR" }) do eq(goes(l), "I", l) end
+end)
+
+test("overlap: an N zone takes all, over the others or under them (O3)", function()
+	for _, l in ipairs({ "NRC", "RNC", "RCN", "NRCI", "RCIN", "N-", "-N" }) do eq(goes(l, "N"), "RCI", l) end
+end)
+
+test("overlap: a parcel without a use lets all stay, over or under, and none is unknown there (O4, O5)", function()
+	for _, l in ipairs({ "-", "R-", "-R", "RC-", "-RC", "R-C" }) do
+		eq(goes(l), "", l)
+		for _, g in ipairs(GOING) do
+			eq(zones.verdict({ zones = stack(l) }, { x = 50, y = 50, site = g.site, built = g.built }), nil, l)
+		end
+	end
+	-- a building whose use cannot be read, where the uses are known
+	for _, l in ipairs({ "R", "RC", "CR", "RCI" }) do
+		for _, g in ipairs(GOING) do
+			eq(zones.verdict({ zones = stack(l) }, { x = 50, y = 50, site = g.site, built = g.built }), "unknown", l)
+		end
+		eq(zones.verdict({ zones = stack(l) }, { x = 50, y = 50, site = false, built = 500 }), nil, l .. ": from before")
+	end
+	eq(zones.verdict({ zones = stack("RN") }, { x = 50, y = 50, site = true }), "remove", "in N the use does not matter")
+end)
+
+test("overlap: judge.locate names the newest zone as before and the uses allowed; judge.decide with and without them", function()
+	local at = judge.locate(stack("RC"), 50, 50)
+	eq(at.use, "C"); eq(at.zoneId, 2); eq(at.parcel, 1); eq(at.holder, 2)
+	eq(at.allowed.R, true); eq(at.allowed.C, true); eq(at.allowed.I, nil); eq(at.allowed.any, nil)
+	eq(judge.locate(stack("R-"), 50, 50).allowed.any, true)
+	eq(judge.locate(stack("-R"), 50, 50).allowed.any, true)
+	eq(judge.locate(stack("N."), 50, 50).allowed, nil, "in no auto zone")
+	-- the first parcel hit is the zone's one there
+	local z = layer(1, "R", 1000)
+	z.parcels[2] = { poly = box(0, 0, 100, 100), use = "I" }
+	at = judge.locate({ z }, 50, 50)
+	eq(at.allowed.R, true); eq(at.allowed.I, nil)
+	eq(judge.decide("R", "C", true, false), "remove", "left out: the zone's use only")
+	eq(judge.decide("R", "C", true, false, nil, nil, { R = true, C = true }), nil)
+	eq(judge.decide("R", "I", true, false, nil, nil, { R = true, C = true }), "remove")
+	eq(judge.decide("R", "I", true, false, nil, nil, { any = true }), nil)
+	eq(judge.decide("R", "R", true, true, nil, nil, { any = true }), "remove", "N first")
+end)
+
+test("overlap: one verdict never removes what the rule before left; the difference is only what another zone there allows (O6)", function()
+	local kinds = {}
+	for _, k in ipairs({ "R", "C", "I", "N" }) do
+		for _, since in ipairs({ 1000, 3000 }) do kinds[#kinds + 1] = { k, since } end
+	end
+	kinds[#kinds + 1] = { "R" } -- no time known
+	kinds[#kinds + 1] = { "-", 1000 }
+	kinds[#kinds + 1] = { ".", 1000 }
+	local bs = {}
+	for _, use in ipairs({ "R", "C", "I", false }) do
+		for _, t in ipairs({ { true, 2000 }, { false, 500 }, { false, 2000 }, { false, 4000 }, { false, nil }, { false, 500, true } }) do
+			bs[#bs + 1] = { b = { x = 50, y = 50, use = use or nil, site = t[1], built = t[2] }, go = t[3] }
+		end
+	end
+	local n, kept, removed = 0, 0, 0
+	local function check(list)
+		local set, any, inN = usesAt(list, 50, 50)
+		local s = { zones = list }
+		for _, c in ipairs(bs) do
+			local act, why = zones.verdict(s, c.b, c.go)
+			local old, oldWhy = lastZoneVerdict(list, c.b, c.go)
+			n = n + 1
+			if act == "remove" then removed = removed + 1 end
+			if act ~= old or why ~= oldWhy then
+				kept = kept + 1
+				if act ~= nil or inN or not (any or set[c.b.use or ""]) then
+					local names = {}
+					for k, z in ipairs(list) do names[k] = z.kind == "N" and "N" or tostring(z.parcels[1].use) end
+					error(table.concat(names, "/") .. " building " .. tostring(c.b.use) .. ": " .. tostring(act) .. ", before " .. tostring(old))
+				end
+			end
+		end
+	end
+	for _, a in ipairs(kinds) do
+		check({ layer(1, a[1], a[2]) })
+		for _, b in ipairs(kinds) do
+			check({ layer(1, a[1], a[2]), layer(2, b[1], b[2]) })
+			for _, c in ipairs(kinds) do
+				check({ layer(1, a[1], a[2]), layer(2, b[1], b[2]), layer(3, c[1], c[2]) })
+			end
+		end
+	end
+	eq(n, (11 + 121 + 1331) * 24)
+	truthy(kept > 1000 and removed > 1000, kept .. " kept now, " .. removed .. " removed")
+end)
+
+test("overlap: zones added, moved and removed while buildings begin: each removal sent is one of the rule before, none a zone there allows (O6)", function()
+	local seed = 20261227
+	local function rnd(n) seed = (seed * 48271) % 2147483647; return seed % n + 1 end
+	local verdict = zones.verdict
+	local sent, overlapped, wouldGo = 0, 0, 0
+	local goOf = {} -- what the last verdict of each building was asked with
+	zones.verdict = function(s, b, go, list)
+		local act, why, at = verdict(s, b, go, list)
+		if act == "remove" and list == nil and b.entity then goOf[b.entity] = go end
+		if list == nil and act == nil and lastZoneVerdict(s.zones, b, go) == "remove" then wouldGo = wouldGo + 1 end
+		return act, why, at
+	end
+	local ok, err = pcall(function()
+		for run = 1, 16 do
+			local s, w = zones.newState(), townWorld()
+			w.add(50, 50, "R", 48000)
+			if run % 4 == 0 then game.handle(s, E.watch, { mode = "circle" }, w) end
+			local remove = w.removeBuilding
+			w.removeBuilding = function(b)
+				local set, any, inN = usesAt(s.zones, b.x, b.y)
+				local what = "run " .. run .. ": " .. b.use .. " at " .. b.x .. "," .. b.y
+				eq(lastZoneVerdict(s.zones, b, goOf[b.entity]), "remove", what)
+				truthy(inN or not (any or set[b.use]), what .. ": a zone there allows it")
+				sent = sent + 1
+				if not inN and next(set, (next(set))) then overlapped = overlapped + 1 end
+				return remove(b)
+			end
+			for _ = 1, 24 do
+				local op = rnd(10)
+				if op <= 4 then
+					for _ = 1, 4 do
+						local b = w.add(rnd(300), rnd(300), ({ "R", "C", "I" })[rnd(3)], w.now, { scaffold = ({ 0, 200, 7000, 30000 })[rnd(4)] })
+						b.stuck = rnd(8) == 1
+						b.unreadable = rnd(8) == 1
+					end
+				elseif op <= 7 or #s.zones == 0 then
+					local x, y = 50 * rnd(4) - 50, 50 * rnd(4) - 50
+					game.handle(s, E.addDrawn, { use = ({ "R", "C", "I", "R", "C", "N" })[rnd(6)],
+						poly = box(x, y, x + 100 + 50 * rnd(3), y + 100 + 50 * rnd(3)) }, w)
+				elseif op == 8 then
+					game.handle(s, E.remove, { id = s.zones[rnd(#s.zones)].id }, w)
+				else
+					local z = s.zones[rnd(#s.zones)]
+					local p = zones.polysOf(z)[1][3]
+					game.handle(s, E.move, { id = z.id, i = 3, p = { p[1] + 50 * (rnd(5) - 3), p[2] } }, w)
+				end
+				w.run(s, ({ 0.4, 1, 5, 12, 30 })[rnd(5)], function()
+					for _, b in ipairs(w.buildings) do if b.unreadable and w.now > b.built + 8000 then b.unreadable = nil end end
+				end, 0.4)
+			end
+		end
+	end)
+	zones.verdict = verdict
+	if not ok then error(err, 0) end
+	-- the runs reach what they are for
+	truthy(sent > 100 and overlapped > 10 and wouldGo > 10,
+		sent .. " sent, " .. overlapped .. " in an overlap, " .. wouldGo .. " kept that went before")
+end)
+
+test("overlap: finished R and C stay when either zone goes or is moved, an I begun before goes (O7)", function()
+	-- right after they are finished (no look yet), and after the looks
+	for _, wait in ipairs({ 1, 60 }) do
+		for _, op in ipairs({ "none", "C goes", "R goes", "C moved" }) do
+			local tag = op .. " after " .. wait .. " s"
+			local s, w = zones.newState(), townWorld()
+			w.add(20, 20, "R", 48000)
+			local r = drawn(s, w, "R", 0, 0, 200, 200)
+			w.run(s, 2)
+			local c = drawn(s, w, "C", 100, 0, 300, 200)
+			w.run(s, 30)
+			while w.now % patrol.CYCLE ~= 9000 do w.run(s, 0.2) end
+			local br = w.add(150, 50, "R", w.now, { scaffold = 500 })
+			local bc = w.add(150, 60, "C", w.now, { scaffold = 500 })
+			local bi = w.add(150, 70, "I", w.now, { scaffold = 500 })
+			w.run(s, wait)
+			if wait == 1 then eq(#w.sends, 0, tag .. ": no look yet") end
+			if op == "C goes" then
+				game.handle(s, E.remove, { id = c.id }, w)
+			elseif op == "R goes" then
+				game.handle(s, E.remove, { id = r.id }, w)
+			elseif op == "C moved" then
+				eq(game.handle(s, E.move, { id = c.id, i = 3, p = { 310, 210 } }, w).ok, true)
+			end
+			w.run(s, 100)
+			eq(w.sentIds(), tostring(bi.entity), tag)
+			truthy(w.byId(br.entity) and w.byId(bc.entity), tag)
+			eq(next(s.pending), nil, tag)
+		end
+	end
+end)
+
+test("overlap: a C waiting to go in an R zone is off the list when a C zone comes over it (O8)", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(20, 20, "R", 48000)
+	drawn(s, w, "R", 0, 0, 200, 200)
+	w.run(s, 6)
+	local b = w.add(150, 50, "C", w.now, { scaffold = 0 }); b.stuck = true
+	w.run(s, 40)
+	eq(patrol.counts(s).pending, 1)
+	local sent = #w.sends
+	truthy(sent > 0)
+	drawn(s, w, "C", 100, 0, 300, 200)
+	eq(patrol.counts(s).pending, 0)
+	w.run(s, 100)
+	eq(#w.sends, sent)
+end)
+
+test("overlap: the same after a load, with zones moved from the other mods and by the circles (O10)", function()
+	for _, way in ipairs({ "load", "migrated", "circle" }) do
+		local s, w = zones.newState(), townWorld()
+		w.add(20, 20, "R", 48000)
+		if way == "circle" then game.handle(s, E.watch, { mode = "circle" }, w) end
+		if way == "migrated" then
+			game.handle(s, E.migrate, { answer = "add", zones = {
+				{ kind = "auto", use = "R", poly = box(0, 0, 200, 200), src = "tz" },
+				{ kind = "auto", use = "C", poly = box(100, 0, 300, 200), src = "sz" } } }, w)
+			eq(#s.zones, 2)
+		else
+			drawn(s, w, "R", 0, 0, 200, 200)
+			drawn(s, w, "C", 100, 0, 300, 200)
+		end
+		if way == "load" then s = zones.load(copyOf(s)) end
+		w.run(s, 6)
+		local ids = {}
+		for k, scaffold in ipairs({ 200, 30000 }) do
+			w.add(150, 50 * k, "R", w.now, { scaffold = scaffold })
+			w.add(150, 50 * k + 10, "C", w.now, { scaffold = scaffold })
+			-- the circles see only what is being built
+			local bi = w.add(150, 50 * k + 20, "I", w.now, { scaffold = scaffold })
+			if way ~= "circle" or scaffold == 30000 then ids[#ids + 1] = bi.entity end
+		end
+		w.run(s, 60)
+		eq(w.sentIds(), table.concat(ids, ","), way)
+	end
+end)
+
+------------------------------------------------------------------------
 -- 2026-12-18: N's two behaviours, the waiting list, one zone per town
 -- (unit tests 13 to 16)
 ------------------------------------------------------------------------
@@ -5579,7 +5915,7 @@ test("controller: a click on a zone edits it, the newest on top; off zones the m
 	eq(ctl.click(c, { 1050, 1020 }), true); eq(c.mode, "edit"); eq(c.selected, nId)
 	-- an auto zone is selected by its parcel
 	eq(ctl.zoneAt(c, { -150, 150 }).parcels[1].use, "C")
-	-- a newer zone over it wins (judge.locate's order)
+	-- a newer zone over it is the one on top
 	local over = { id = 99, kind = "N", poly = { { 1040, 1010 }, { 1060, 1010 }, { 1060, 1030 }, { 1040, 1030 } } }
 	local list = {}
 	for _, z in ipairs(s.zones) do list[#list + 1] = z end
@@ -6815,7 +7151,7 @@ test("removed: the zone list's keys are gone from the texts and controller.row f
 			"EZ_ROW_AUTO_USE_TOWN", "EZ_ROW_MIGRATED_TZ", "EZ_ROW_MIGRATED_SZ" }) do
 		eq(text:find('"' .. k .. '"', 1, true), nil, k)
 	end
-	-- the keys added, in both languages with the texts of the plan (11.2)
+	-- the keys added, in both languages, word for word
 	truthy(text:find('"EZ_ZONE_TITLE": "Zone {id}"', 1, true), "en title")
 	truthy(text:find('"EZ_ZONE_TITLE": "区域 {id}"', 1, true), "ja title")
 	truthy(text:find('"EZ_USE_N": "No building"', 1, true), "en N")
@@ -7529,7 +7865,7 @@ test("a moved zone's point edits; an N zone of 6 points", function()
 	eq(n.src.id, 4, "the source stays")
 end)
 
-test("judge.locate: a later auto zone wins over a moved one; N first", function()
+test("judge.locate: a later auto zone over a moved one is the one named; N first", function()
 	local s, w = zones.newState(), fakeWorld()
 	game.handle(s, E.migrate, { answer = "add", zones = {
 		{ kind = "auto", poly = square(50, 50, 100), use = "I" },

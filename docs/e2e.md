@@ -156,7 +156,7 @@ state.last（イベントごとに上書き。e2e の命令は自分の seq が 
   1. 町の developmentActive が true のままか。`$T town size --entity 15938 --factors 1,1,1 --dry-run` の答えで見る。false なら、場面の手順（試験用のセーブを作る側の az-dev-on.lua）で true に戻す。e2e 4・5 は町が育つことが前提なので、戻すまで進めない。
   2. 町の評判（urban_care）の今の値。towns.gs の state の `townStates[i].cachedRatings.urban_care.value` を eval で読む【ソース】。e2e 4 の撤去の前と後に読み、記録する（合否には入れない）。
   3. 路線 39409 の経路。`$T lines --problems` で 39409 の problems が 0 か（区域を作る前の時点で経路があること。e2e 6 の前提）。0 でなければ e2e 6 は「前提が崩れた」と記録し、場面を試験用のセーブを作る側に戻す。
-- 2 つの区域は 1 つずつ作る。十字路（e2e 1）で作り、確かめたら `e2e.remove` で消してから、T 字路（e2e 2）を作る。T 字路は十字路から 88 m で、300 m の円がほとんど重なる。重なると judge の「新しい区域が勝つ」で数えがずれる。
+- 2 つの区域は 1 つずつ作る。十字路（e2e 1）で作り、確かめたら `e2e.remove` で消してから、T 字路（e2e 2）を作る。T 字路は十字路から 88 m で、300 m の円がほとんど重なる。重なった所では両方の区域の用途が許されて（judge.locate の allowed）、撤去が減り、数えがずれる。
 
 ## 3. 段取りと合否
 

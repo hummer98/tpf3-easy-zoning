@@ -42,6 +42,8 @@ I owe a lot to [Town Zoning](https://mod.io/g/transportfever3/m/town-zoning) and
 - In R, C and I zones, buildings of the wrong use built after the zone was made are removed, finished ones too.
 - In an N zone, all buildings built after the zone was made are removed, finished ones too.
 - This includes buildings under construction when you draw the zone. Finished buildings from before the zone was made, or last changed, stay until the town rebuilds them.
+- Where R, C and I zones overlap, each of their uses may stay, whichever zone was drawn last. Draw R and C over each other for a mixed quarter. A zone drawn on top does not make that spot, say, industrial only: change the shape of the zone below instead. Overlaps in a game you already have work the same way.
+- An N zone always wins over the zones it overlaps.
 - When you draw an N zone you can also choose to remove the lots in it, finished buildings on them included (off by default): the streets along it are rebuilt without lots. Streets with vehicles on them wait their turn, and the window shows how many streets are waiting. Tram tracks are never removed.
 
 ### Coming from Town Zoning or Smart Zoning
@@ -98,6 +100,8 @@ License: MIT. Source code: https://github.com/hummer98/tpf3-easy-zoning
 - 住宅・商業・工業の区域では、区域を作った後に建った、用途に合わない建物を撤去します。完成した建物も撤去します。
 - 建設禁止の区域では、区域を作った後に建った建物をすべて撤去します。完成した建物も撤去します。
 - 区域を描いたときに工事中だった建物も対象です。区域を作る前（形を変えたときは、変える前）に完成していた建物は、町が建て替えるまで残ります。
+- 住宅・商業・工業の区域が重なった所では、描いた順に関係なく、重なっている区域のどの用途の建物も残ります。住宅と商業を重ねると、両方が建つ街区になります。上に描いて「ここだけ工業」にはできないので、下の区域の形を直してください。今あるセーブで重ねている所も同じ動きになります。
+- 建設禁止の区域は、ほかの区域と重なっていても必ず優先されます。
 - 建設禁止の区域を描くときに、区域の中の区画を、建ち終わった建物ごと消すことも選べます（初期設定は切）。面する道路を区画なしで作り直します。車両が上にいる道路は順番を待ち、ウィンドウに作り直し待ちの本数が出ます。トラムの線路は消しません。
 
 ### Town Zoning・Smart Zoning からの移行

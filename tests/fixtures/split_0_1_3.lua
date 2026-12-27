@@ -1,4 +1,4 @@
--- A copy of content/easy_zoning/split.lua at commit 8e8979f, before the
+-- A copy of content/easy_zoning/split.lua as of version 0.1.3, before the
 -- lines were thinned. The thinning tests split the same nets with both and
 -- compare. Do not edit it: it stands for what the version before did.
 -- Split the square round a junction into 4 parcels along the streets
@@ -237,8 +237,8 @@ local function trace(net, centerId, c, R, ang, first, k, log)
 			straightCut(line, c, R, ang)
 			return line
 		end
-		-- stop before going round to a node already passed (the plan's
-		-- "the same node twice"): entering it would make the line touch
+		-- stop before going round to a node already passed (why =
+		-- "revisit"): entering it would make the line touch
 		-- itself and the parcel loop round it
 		if best.to == nil or seen[best.to] then
 			log[#log + 1] = { line = k, node = cur, edge = best.id, why = "revisit" }

@@ -129,7 +129,8 @@ function migrate.fromSZ(state)
 end
 
 -- the sources in the order the dialog lists them and the zones are added
--- (TZ first: a later zone wins where two overlap, judge.locate)
+-- (where two overlap both uses may stay, judge.locate, so the order only
+-- says which is drawn on top)
 migrate.SOURCES = {
 	{ mod = "tz", name = "Town Zoning", read = migrate.fromTZ },
 	{ mod = "sz", name = "Smart Zoning", read = migrate.fromSZ },

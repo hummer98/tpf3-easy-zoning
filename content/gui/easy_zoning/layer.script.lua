@@ -193,8 +193,8 @@ local function build()
 
 	-- A town's name for the list and the refusal, read when drawn (a town
 	-- can be renamed). getEntityName read a name in the GUI Lua [【計測】
-	-- by others]; on a town it is the plan's guess,
-	-- read in e2e 9. nil when it cannot be read: the texts go without it.
+	-- by others]; that it gives a town's too was not known when this was
+	-- written. nil when it cannot be read: the texts go without it.
 	local function nameOf(town)
 		local ok, n = pcall(function() return api.engine.util.getEntityName(town) end)
 		if ok and type(n) == "string" and n ~= "" then return n end

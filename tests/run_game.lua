@@ -4820,8 +4820,8 @@ test("probe ext: state shows the watch; e2e.watch sends the way, the shift, or b
 end)
 
 ------------------------------------------------------------------------
--- grabbing a point on the screen, with a tilted camera over deep water
--- (the user: 「eazy zoningの頂点がつかめないんですが」)
+-- grabbing a point on the screen, with a tilted camera over deep water,
+-- where the points could not be grabbed at the place they are drawn
 ------------------------------------------------------------------------
 
 -- A perspective camera south of zone 6 looking down at it, the ground 20 m
