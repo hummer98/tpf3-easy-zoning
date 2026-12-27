@@ -42,6 +42,21 @@ function geom.same(p, q, eps)
 	return math.abs(p[1] - q[1]) <= (eps or 1e-6) and math.abs(p[2] - q[2]) <= (eps or 1e-6)
 end
 
+-- how far the point (x, y) is from the segment a-b
+local function segDist(x, y, ax, ay, bx, by)
+	local dx, dy = bx - ax, by - ay
+	local len2 = dx * dx + dy * dy
+	local t = 0
+	if len2 > 0 then t = ((x - ax) * dx + (y - ay) * dy) / len2 end
+	if t < 0 then t = 0 elseif t > 1 then t = 1 end
+	local ex, ey = x - ax - t * dx, y - ay - t * dy
+	return math.sqrt(ex * ex + ey * ey)
+end
+
+function geom.segDist(p, a, b)
+	return segDist(p[1], p[2], a[1], a[2], b[1], b[2])
+end
+
 -- where segments p1-p2 and q1-q2 meet, as the fractions t (on p) and u
 -- (on q). Without `inclusive` only a crossing inside both segments counts
 -- (touching at an end does not), which is what "a polygon crosses itself"
@@ -206,6 +221,30 @@ function geom.hermite(p0, p1, t0, t1, n)
 		}
 	end
 	return pts
+end
+
+-- how far that curve strays from the n chords geom.hermite(..., n) gives:
+-- the largest distance of a few points of each piece from its chord. An
+-- arc's formula would not do, streets bend both ways too. Numbers only, no
+-- tables: this runs for every street round the mouse.
+local ERR_STEPS = 6
+function geom.hermiteErr(p0, p1, t0, t1, n)
+	local x0, x1, y0, y1 = p0[1], t0[1], p0[2], t0[2]
+	local x2, x3 = 3 * (p1[1] - x0) - 2 * x1 - t1[1], 2 * (x0 - p1[1]) + x1 + t1[1]
+	local y2, y3 = 3 * (p1[2] - y0) - 2 * y1 - t1[2], 2 * (y0 - p1[2]) + y1 + t1[2]
+	local worst = 0
+	local ax, ay = x0, y0
+	for i = 1, n do
+		local s = i / n
+		local bx, by = ((x3 * s + x2) * s + x1) * s + x0, ((y3 * s + y2) * s + y1) * s + y0
+		for k = 1, ERR_STEPS - 1 do
+			s = (i - 1 + k / ERR_STEPS) / n
+			local d = segDist(((x3 * s + x2) * s + x1) * s + x0, ((y3 * s + y2) * s + y1) * s + y0, ax, ay, bx, by)
+			if d > worst then worst = d end
+		end
+		ax, ay = bx, by
+	end
+	return worst
 end
 
 local function validPoly(poly)

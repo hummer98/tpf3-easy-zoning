@@ -103,6 +103,10 @@ input.GRAB_PX = 24
 -- metres used when the world under the second screen point cannot be read
 -- (off the map, sky)
 input.GRAB_FALLBACK_M = 20
+-- the same on the screen (input.pickPx): how near the mouse has to come to a
+-- point, and what is left of that where the points stand close together
+input.SNAP_PX = 36
+input.SNAP_MIN_PX = 12
 -- points of different parcels closer than this are one point (the parcels
 -- of an auto zone share the split lines' points and the centre)
 input.SHARE_EPS = 1e-3
@@ -135,6 +139,32 @@ function input.pick(poly, p, reach)
 		end
 	end
 	return best, bestD
+end
+
+-- The point the mouse at x, y takes on the screen: its index and distance
+-- in pixels, or nil. px[i] is the place of point i there, false when it
+-- is not seen. A third of the way to the nearest other point is the most a
+-- point takes: the edge between two and the inside of a small zone stay
+-- free for their own clicks. Ties go to the lower index, as pick.
+function input.pickPx(px, x, y)
+	if type(px) ~= "table" or not geom.finite(x) or not geom.finite(y) then return nil end
+	local function nearest(ax, ay, skip)
+		local best, bestD
+		for i = 1, #px do
+			local qx, qy = point(px[i])
+			if qx and i ~= skip then
+				local d = math.sqrt((qx - ax) ^ 2 + (qy - ay) ^ 2)
+				if not bestD or d < bestD then best, bestD = i, d end
+			end
+		end
+		return best, bestD
+	end
+	local i, d = nearest(x, y)
+	if not i then return nil end
+	local _, gap = nearest(px[i][1], px[i][2], i)
+	local r = math.max(input.SNAP_MIN_PX, math.min(input.SNAP_PX, (gap or math.huge) / 3))
+	if d > r then return nil end
+	return i, d
 end
 
 -- The points of a zone's polygons (an auto zone's parcels, or { N's poly }),

@@ -581,6 +581,461 @@ test("split: a T and a 5-street junction: 4 parcels; the T's halves merge over e
 end)
 
 ------------------------------------------------------------------------
+-- thinner lines (T1-T9; T11 is in run_game.lua)
+------------------------------------------------------------------------
+
+local before = require("fixtures.split_8e8979f")
+
+-- the thinning's record in the trace: the tolerance used and, for each
+-- line, the points before and after
+local function thinLog(r)
+	for _, t in ipairs(r.trace or {}) do if t.why == "thin" then return t end end
+end
+local function hasWhy(r, why)
+	for _, t in ipairs(r.trace or {}) do if t.why == why then return true end end
+	return false
+end
+local function inner(l) return #l.pts - 2 end
+local function samePts(a, b)
+	if #a ~= #b then return false end
+	for i = 1, #a do if not geom.same(a[i], b[i]) then return false end end
+	return true
+end
+-- the points of a line from p on, or nil
+local function from(l, p)
+	for i, q in ipairs(l.pts) do
+		if geom.same(p, q) then
+			local out = {}
+			for k = i, #l.pts do out[#out + 1] = l.pts[k] end
+			return out
+		end
+	end
+end
+
+-- the parcels fill the square with no gap: simple, (2R)^2 together, and
+-- every edge that is not on the square's side is some other parcel's edge
+-- the other way round (so the points on a border are the same)
+local function parcelsFit(r)
+	parcelsSimple(r)
+	near(areaSum(r), 4 * r.radius ^ 2, 4e-6 * r.radius ^ 2, "sum of the areas")
+	local co, si = math.cos(r.angle), math.sin(r.angle)
+	local function sides(p)
+		local dx, dy = p[1] - r.center[1], p[2] - r.center[2]
+		local u, v = dx * co + dy * si, -dx * si + dy * co
+		local e = r.radius - 1e-5
+		return { u >= e, u <= -e, v >= e, v <= -e }
+	end
+	local function key(p, q) return string.format("%.6f,%.6f>%.6f,%.6f", p[1] + 0, p[2] + 0, q[1] + 0, q[2] + 0) end
+	local has = {}
+	for _, p in ipairs(r.parcels) do
+		for i = 1, #p.poly do has[key(p.poly[i], p.poly[i % #p.poly + 1])] = true end
+	end
+	for k, p in ipairs(r.parcels) do
+		for i = 1, #p.poly do
+			local a, b = p.poly[i], p.poly[i % #p.poly + 1]
+			local sa, sb, onSide = sides(a), sides(b), false
+			for s = 1, 4 do onSide = onSide or (sa[s] and sb[s]) end
+			if not onSide and not has[key(b, a)] then
+				error("parcel " .. k .. ": no neighbour along " .. key(a, b), 2)
+			end
+		end
+	end
+end
+
+-- what must hold on any net, new against before: T4, T5, T8 and T6's
+-- "the same square, the same streets, the same cuts". Returns both.
+local function thinAgainstBefore(f, R)
+	local net = split.fromEdges(f.nodes, f.edges)
+	local o = before.split(net, f.center, R)
+	local r = split.split(net, f.center, R)
+	eq(r.ok, o.ok, "ok as before")
+	if not o.ok then return r, o end
+	eq(r.angle, o.angle, "the square's turn")
+	eq(hasWhy(r, "fallback_rays"), hasWhy(o, "fallback_rays"), "fallback as before")
+	parcelsFit(r)
+	for k, l in ipairs(r.lines) do
+		local lo = o.lines[k]
+		eq(table.concat(l.edges, ","), table.concat(lo.edges, ","), "line " .. k .. " follows the same streets")
+		eq(l.why, lo.why)
+		eq(l.angle, lo.angle)
+		truthy(#l.pts <= #lo.pts, "line " .. k .. " has no more points than before")
+		truthy(geom.same(l.pts[1], lo.pts[1]) and geom.same(lastPt(l), lastPt(lo)), "the same ends")
+		if l.why == "straight_cut" then
+			truthy(geom.same(l.pts[#l.pts - 1], lo.pts[#lo.pts - 1]), "line " .. k .. ": the cut starts where it did")
+		end
+	end
+	for k = 1, #r.parcels do
+		local k2 = k % #r.parcels + 1
+		if before.mergeParcels(o.parcels[k], o.parcels[k2]) then mergeOk(r.parcels[k], r.parcels[k2]) end
+	end
+	return r, o
+end
+
+local function parcelAt(r, x, y)
+	for k, p in ipairs(r.parcels) do if geom.pointInPolygon(x, y, p.poly) then return k end end
+end
+
+-- the true way a line takes: the streets' curves in small steps
+local function trueWay(f, l)
+	local byId = {}
+	for _, e in ipairs(f.edges) do byId[e.id] = e end
+	local way, cur = {}, f.center
+	for _, id in ipairs(l.edges) do
+		local e = byId[id]
+		local h = e.curve or { f.nodes[e.a], f.nodes[e.b] }
+		for i = 0, 64 do
+			local s = e.a == cur and i / 64 or 1 - i / 64
+			way[#way + 1] = e.curve and nets.onCurve(h, s)
+				or { h[1][1] + s * (h[2][1] - h[1][1]), h[1][2] + s * (h[2][2] - h[1][2]) }
+		end
+		cur = e.a == cur and e.b or e.a
+	end
+	return way
+end
+
+test("thin T1: a straight street with junctions on the way has no points between", function()
+	-- 11 junctions every 25 m to the east, each with a side street
+	local f = nets.chain(11, 25)
+	for i = 1, 11 do
+		f.nodes[500 + i] = { 25 * i, 60 }
+		f.edges[#f.edges + 1] = { id = 500 + i, a = 100 + i, b = 500 + i }
+	end
+	f.nodes[600] = { 400, 0 }
+	f.edges[#f.edges + 1] = { id = 600, a = 111, b = 600 }
+	local r, o = thinAgainstBefore(f, 300)
+	eq(#o.lines[1].pts, 13, "before: every junction")
+	for k, l in ipairs(r.lines) do eq(inner(l), 0, "line " .. k) end
+	-- two streets that become one, which goes on straight for 400 m
+	f = { center = 0, nodes = { [0] = { 0, 0 }, [1] = { 50, 100 }, [2] = { 100, 50 }, [3] = { 150, 150 },
+		[90] = { -500, 0 }, [91] = { 0, -500 } }, edges = { { id = 1, a = 0, b = 1 }, { id = 2, a = 0, b = 2 },
+		{ id = 3, a = 1, b = 3 }, { id = 4, a = 2, b = 3 }, { id = 90, a = 0, b = 90 }, { id = 91, a = 0, b = 91 } } }
+	local prev = 3
+	for i = 1, 14 do
+		f.nodes[10 + i] = { 150 + 20 * i, 150 + 20 * i }
+		f.nodes[30 + i] = { 150 + 20 * i + 40, 150 + 20 * i - 40 }
+		f.edges[#f.edges + 1] = { id = 10 + i, a = prev, b = 10 + i }
+		f.edges[#f.edges + 1] = { id = 30 + i, a = 10 + i, b = 30 + i }
+		prev = 10 + i
+	end
+	r, o = thinAgainstBefore(f, 400)
+	truthy(lineBy(r, "merge"), "the two merge")
+	local n, tails = 0, {}
+	for _, l in ipairs(r.lines) do
+		local t = from(l, { 150, 150 })
+		if t then n = n + 1; tails[n] = t; eq(#t, 2, "nothing between the merge and the end") end
+	end
+	eq(n, 2, "two lines go through the merge")
+	truthy(samePts(tails[1], tails[2]), "the same points on both")
+	truthy(#from(lineBy(o, "merge"), { 150, 150 }) > 10, "before: every junction")
+end)
+
+-- an arc of radius 100 m that turns 90 degrees left, a node every 22 m,
+-- after `lead` m straight and with `after` m straight behind it
+local function rightAngle(lead, after, phase)
+	local pts, len = {}, lead + 50 * math.pi + after
+	local s = phase
+	while s < len + 22 do
+		local a = math.max(0, math.min(math.pi / 2, (s - lead) / 100))
+		local x, y = math.min(s, lead) + 100 * math.sin(a), 100 * (1 - math.cos(a))
+		y = y + math.max(0, s - lead - 50 * math.pi)
+		pts[#pts + 1] = { x, y }
+		s = s + 22
+	end
+	return pts
+end
+
+test("thin T2: a right-angle curve of 100 m: 2 points, 3 with straight streets on both sides", function()
+	for _, err in ipairs({ false, 0.63 }) do
+		for phase = 2, 22, 4 do
+			for _, case in ipairs({ { 0, 0, 100, 2 }, { 100, 110, 205, 3 } }) do
+				local f = nets.star({ 180, 270 }, 900)
+				-- the third street, away from the curve
+				f.nodes[3] = nets.polar(225, 900)
+				f.edges[#f.edges + 1] = { id = 3, a = 0, b = 3 }
+				local pts = rightAngle(case[1], case[2], phase)
+				nets.addRoad(f, 100, pts, err or nil)
+				local net = split.fromEdges(f.nodes, f.edges)
+				local r = split.split(net, 0, case[3], 0)
+				local o = before.split(net, 0, case[3], 0)
+				local curve, was
+				for k, l in ipairs(r.lines) do if l.edges[1] == 101 then curve, was = l, o.lines[k] end end
+				eq(curve.why, "follow")
+				truthy(#was.pts >= 6, "before: a point every 22 m")
+				truthy(inner(curve) <= case[4], string.format("lead %d phase %d err %s: %d points", case[1], phase,
+					tostring(err), inner(curve)))
+				for _, p in ipairs(was.pts) do truthy(nets.distLine(p, curve.pts) <= 6 + 1e-6, "within 6 m") end
+				parcelsFit(r)
+			end
+		end
+	end
+end)
+
+test("thin T3: the line stays within 7 m of the street's true curve where the bends come within 7 m of it", function()
+	local checked, dropped, worst, big = 0, 0, 0, 0
+	local function check(h, name)
+		-- turn the curve so its start runs east, with 3 streets away from it
+		local f = nets.star({ 150, 200, 270 }, 900)
+		f.nodes[50] = h[2]
+		local e = nets.curved(50, 0, 50, h)
+		f.edges[#f.edges + 1] = e
+		if e.err > 7 then return end
+		-- the error as the mod measures it, not the test's
+		local measured = geom.hermiteErr(h[1], h[2], h[3], h[4], 4)
+		near(measured, e.err, 0.05, name .. ": the error measured")
+		e.err = measured
+		local net = split.fromEdges(f.nodes, f.edges)
+		local r = split.split(net, 0, 400, 0)
+		local l
+		for _, x in ipairs(r.lines) do if x.edges[1] == 50 then l = x end end
+		if not l or l.why ~= "straight_cut" then return end
+		checked = checked + 1
+		if e.err > 2 then big = big + 1 end
+		dropped = dropped + (5 + 1 - #l.pts)
+		for i = 0, 256 do
+			local d = nets.distLine(nets.onCurve(h, i / 256), l.pts)
+			worst = math.max(worst, d)
+			truthy(d <= 7.05, string.format("%s: %.3f m off (e %.2f)", name, d, e.err))
+		end
+	end
+	-- arcs: the game's tangents are as long as the arc
+	for _, R in ipairs({ 30, 50, 80, 100, 150, 200, 300, 500 }) do
+		for len = 20, 160, 20 do
+			local a = len / R
+			if a <= math.pi / 2 + 1e-9 then
+				check({ { 0, 0 }, { R * math.sin(a), R * (1 - math.cos(a)) }, { len, 0 },
+					{ len * math.cos(a), len * math.sin(a) } }, "arc R " .. R .. " " .. len .. " m")
+			end
+		end
+	end
+	local arcs = checked
+	truthy(arcs >= 30, "arcs: " .. arcs)
+	-- S curves: both ends run the same way, off the straight line
+	for len = 80, 400, 40 do
+		for turn = 20, 85, 5 do
+			for _, stretch in ipairs({ 1, 1.5, 2 }) do
+				local a, t = math.rad(turn), len * stretch
+				check({ { 0, 0 }, { len * math.cos(a), -len * math.sin(a) }, { t, 0 }, { t, 0 } },
+					string.format("S %d m %d deg x%.1f", len, turn, stretch))
+			end
+		end
+	end
+	truthy(big >= 20, "S curves with an error of 2 to 7 m: " .. big)
+	truthy(dropped > 0, "points were dropped")
+	print(string.format("     T3: %d curves (%d arcs, %d with e > 2 m), %d points dropped, worst %.3f m",
+		checked, arcs, big, dropped, worst))
+end)
+
+test("thin T4-T6, T8: the fixtures: whole parcels, same streets, no more points", function()
+	local list = {
+		{ "cross", nets.cross() }, { "tee", nets.tee() }, { "dead end", nets.deadEnd() },
+		{ "five", nets.star({ 0, 80, 100, 180, 270 }) }, { "six", nets.star({ 0, 50, 100, 180, 230, 300 }) },
+		{ "next", nets.nextJunction({ 30, 90, 300 }) }, { "limit", nets.chain(300, 2) }, { "ring", nets.ring() },
+		{ "crossing", nets.crossing() }, { "merging", mergingNet() }, { "dip", nets.dip(5) },
+	}
+	for _, it in ipairs(list) do
+		for _, R in ipairs({ 100, 300, 2000 }) do
+			local ok, err = pcall(thinAgainstBefore, it[2], R)
+			if not ok then error(it[1] .. " R " .. R .. ": " .. tostring(err)) end
+		end
+	end
+end)
+
+test("thin T4-T6, T8: random towns: whole parcels, same streets, the same use 7 m off the streets", function()
+	local nPts, wasPts, seen, uses, whys = 0, 0, 0, 0, {}
+	local lower = 0
+	for seed = 1, 240 do
+		-- every third town keeps its curves within 7 m of the bends' line;
+		-- the rest may hold any
+		local f = nets.town(seed, { bend = ({ 0.4, 0.7, 1.1 })[seed % 3 + 1], missing = ({ 0.1, 0.3 })[seed % 2 + 1] })
+		local R = ({ 100, 180, 300, 450 })[seed % 4 + 1]
+		local ok, r, o = pcall(thinAgainstBefore, f, R)
+		if not ok then error("town " .. seed .. ": " .. tostring(r)) end
+		if r.ok then
+			local small, ways = true, {}
+			local errs = {}
+			for _, e in ipairs(f.edges) do errs[e.id] = e.err end
+			for k, l in ipairs(r.lines) do
+				nPts, wasPts = nPts + #l.pts, wasPts + #o.lines[k].pts
+				whys[l.why] = (whys[l.why] or 0) + 1
+				for _, id in ipairs(l.edges) do small = small and errs[id] <= 7 end
+				if #l.edges > 0 then ways[#ways + 1] = trueWay(f, l) end
+			end
+			local t = thinLog(r)
+			if t and t.tol < 6 then lower = lower + 1 end
+			if small then
+				seen = seen + 1
+				local rnd = nets.random(seed + 5000)
+				local function same(x, y)
+					if not geom.insideSquare({ x, y }, r.center, R - 0.01, r.angle) then return end
+					for _, w in ipairs(ways) do if nets.distLine({ x, y }, w) < 7 then return end end
+					uses = uses + 1
+					eq(parcelAt(r, x, y), parcelAt(o, x, y), string.format("town %d: the parcel at %.1f, %.1f", seed, x, y))
+				end
+				for _ = 1, 40 do
+					same(r.center[1] + (rnd() * 2 - 1) * R * 1.4, r.center[2] + (rnd() * 2 - 1) * R * 1.4)
+				end
+				-- close to the lines, where a difference would show, the
+				-- cuts past a dead end first of all
+				for _, l in ipairs(o.lines) do
+					for i = 2, #l.pts do
+						local a, b = l.pts[i - 1], l.pts[i]
+						local len = geom.dist(a, b)
+						for _ = 1, (i == #l.pts and l.why ~= "follow") and 12 or 1 do
+							local s, off = rnd(), (rnd() < 0.5 and -1 or 1) * (0.05 + rnd() * 10)
+							same(a[1] + s * (b[1] - a[1]) - off * (b[2] - a[2]) / len,
+								a[2] + s * (b[2] - a[2]) + off * (b[1] - a[1]) / len)
+						end
+					end
+				end
+			end
+		end
+	end
+	truthy(whys.merge and whys.circle and whys.straight_cut and whys.follow, "every kind of line is there")
+	truthy(seen >= 60, "towns compared for the use: " .. seen)
+	truthy(uses >= 5000, "points compared: " .. uses)
+	truthy(nPts < wasPts * 0.6, "fewer points: " .. nPts .. " of " .. wasPts)
+	print(string.format("     random towns: %d -> %d points, %d towns and %d points compared for the use, %d lowered; "
+		.. "follow %d merge %d circle %d straight_cut %d", wasPts, nPts, seen, uses, lower, whys.follow, whys.merge,
+		whys.circle, whys.straight_cut))
+end)
+
+test("thin T6: where thinner lines would lie on each other, the tolerance goes down: what merged still merges", function()
+	local f = nets.sliver()
+	for _, R in ipairs({ 100, 200, 300, 2000 }) do
+		local r, o = thinAgainstBefore(f, R)
+		-- the two lines cross 15 m out and go on as one: a small parcel
+		-- between them, which 6 m would leave without any area
+		for k = 1, 4 do truthy(before.mergeParcels(o.parcels[k], o.parcels[k % 4 + 1]), "before: " .. k .. " merges") end
+		local least = math.huge
+		for k = 1, 4 do least = math.min(least, geom.area(r.parcels[k].poly)) end
+		truthy(least > 1 and least < 100, "R " .. R .. ": the smallest parcel has " .. least .. " m2")
+		eq(thinLog(r).tol, 1.5, "R " .. R)
+	end
+end)
+
+test("thin T7: where thinner lines would cross, the tolerance goes down, to the points as they were at last", function()
+	for _, case in ipairs({ { 5, 3 }, { 2.5, 1.5 }, { 1.2, 0 } }) do
+		local f = nets.dip(case[1])
+		local r, o = thinAgainstBefore(f, 700)
+		eq(thinLog(r).tol, case[2], "dip of " .. case[1] .. " m")
+		for i = 1, 3 do
+			for j = i + 1, 4 do truthy(not split.linesCross(r.lines[i].pts, r.lines[j].pts), "no crossing") end
+		end
+		if case[2] == 0 then
+			for k, l in ipairs(r.lines) do truthy(samePts(l.pts, o.lines[k].pts), "line " .. k .. " as before") end
+		end
+	end
+end)
+
+test("thin: the trace tells the tolerance and the points before and after; no points without a known error", function()
+	local f = nets.chain(20, 10)
+	local r = split.split(split.fromEdges(f.nodes, f.edges), 0, 300)
+	local t = thinLog(r)
+	eq(t.tol, 6)
+	eq(#t.lines, 4)
+	eq(t.lines[1].before, 22); eq(t.lines[1].after, #r.lines[1].pts); eq(t.lines[1].tol, 6)
+	eq(t.lines[2].before, 2); eq(t.lines[2].after, 2)
+	-- a street that strays 4 m from its bends leaves 3 m for the points;
+	-- one that strays 7 m or more, or by what is no distance, none
+	for _, case in ipairs({ { 0.5, 6 }, { 4, 3 }, { 9, 0 }, { 0 / 0, 0 }, { -1, 0 }, { math.huge, 0 }, { "x", 0 } }) do
+		f = nets.star({ 90, 180, 270 })
+		-- the bend is 3.3 m off the straight way to the side
+		nets.addRoad(f, 100, { { 200, 5 }, { 400, 0 } }, case[1])
+		r = split.split(split.fromEdges(f.nodes, f.edges), 0, 300, 0)
+		eq(thinLog(r).lines[1].tol, case[2], "err " .. tostring(case[1]))
+		eq(inner(r.lines[1]), case[2] == 6 and 0 or 1, "err " .. tostring(case[1]))
+	end
+	-- a point of two streets takes the smaller of the two, whichever comes
+	-- first: 3 m here, where 6 m would leave the junction out
+	for _, case in ipairs({ { 0, 4 }, { 4, 0 }, { nil, 4 }, { 4, nil } }) do
+		f = nets.star({ 90, 180, 270 })
+		nets.addRoad(f, 100, { { 200, 5 } }, case[1])
+		f.nodes[102] = { 400, 0 }
+		f.edges[#f.edges + 1] = { id = 102, a = 101, b = 102, err = case[2] }
+		r = split.split(split.fromEdges(f.nodes, f.edges), 0, 300, 0)
+		eq(inner(r.lines[1]), 1, "err " .. tostring(case[1]) .. " then " .. tostring(case[2]))
+	end
+end)
+
+test("thin: of several points in one place the smallest allowance counts", function()
+	-- a street with an error of 4 m (3 m allowed) ends at the junction q,
+	-- one without (6 m allowed) goes on; each has a bend less than 1e-6 m
+	-- from q. Those two are not the same point, but q is the same as both.
+	-- q lies a hair over 3 m off the straight way, the first bend a hair
+	-- under: only q's own allowance can keep the line from going straight
+	local u, w = { math.cos(math.rad(30)), math.sin(math.rad(30)) }, { 1, 0 }
+	local q
+	local function off(p) return nets.distSeg(p, { 0, 0 }, { 300, q[2] }) end
+	local function bend(way, d) return { q[1] + way[1] * d, q[2] + way[2] * d } end
+	local lo, hi = 1, 10
+	for _ = 1, 100 do
+		local d = (lo + hi) / 2
+		q = { u[1] * d, u[2] * d }
+		if off(q) > 3 + 2e-7 then hi = d else lo = d end
+	end
+	local a, b = bend(u, -9e-7), bend(w, 9e-7)
+	truthy(geom.same(a, q) and geom.same(q, b) and not geom.same(a, b), "q is the same as both bends")
+	truthy(off(q) > 3 + 1e-7 and off(a) < 3 - 1e-7, "3 m lies between the first bend and q")
+	local f = nets.star({ 90, 180, 270 })
+	f.nodes[101], f.nodes[102] = q, { 400, q[2] }
+	f.edges[#f.edges + 1] = { id = 101, a = 0, b = 101, mid = { a }, err = 4 }
+	f.edges[#f.edges + 1] = { id = 102, a = 101, b = 102, mid = { b }, err = 0 }
+	local r = split.split(split.fromEdges(f.nodes, f.edges), 0, 300, 0)
+	eq(r.lines[1].edges[2], 102, "the line goes on past q")
+	truthy(inner(r.lines[1]) >= 1, "a point stays at q")
+end)
+
+test("thin: a street that is straight at first and bends later: the error is that of the later part", function()
+	-- y = k (s - 1/8)^3: no bend in the first of the 4 pieces, the most in
+	-- the last
+	for _, k in ipairs({ 60, 120, -120 }) do
+		local h = { { 0, 0 }, { 200, k * (0.875 ^ 3 + 0.125 ^ 3) }, { 200, 3 * k * 0.125 ^ 2 }, { 200, 3 * k * 0.875 ^ 2 } }
+		local e = nets.curved(1, 0, 1, h)
+		local first = 0
+		for i = 1, 63 do first = math.max(first, nets.distSeg(nets.onCurve(h, i / 256), h[1], e.mid[1])) end
+		truthy(first < 0.1 and e.err > 1, string.format("k %d: %.2f m in the first piece, %.2f m in all", k, first, e.err))
+		near(geom.hermiteErr(h[1], h[2], h[3], h[4], 4), e.err, 0.05, "k " .. k)
+		-- the same street the other way round
+		near(geom.hermiteErr(h[2], h[1], { -h[4][1], -h[4][2] }, { -h[3][1], -h[3][2] }, 4), e.err, 0.05, "back, k " .. k)
+	end
+end)
+
+test("thin T9: the time on the largest square stays within 1.2 times (or 5 ms) of before", function()
+	local town = nets.town(7, { n = 22, step = 90, bend = 0.3, missing = 0 })
+	for _, it in ipairs({ { "town", town }, { "waves", nets.waves(240, 11.5, 12) } }) do
+		local net = split.fromEdges(it[2].nodes, it[2].edges)
+		local function once(s)
+			-- not to pay for what the other one left behind
+			collectgarbage()
+			local t = os.clock()
+			s.split(net, it[2].center, 2000)
+			return (os.clock() - t) * 1000
+		end
+		-- the machine's other work slows both down, but not evenly: the two
+		-- take turns and the best of each counts. Without the JIT: what it
+		-- compiles differs by chance, and the same code, old or new, then
+		-- takes 1.3 times as long, often for the rest of the process. One
+		-- bad try may still be chance; slower code is over it every time
+		local old, new, said
+		if jit then jit.flush() jit.off() end
+		local ok, err = pcall(function()
+			for _ = 1, 4 do
+				old, new = math.huge, math.huge
+				for _ = 1, 4 do old, new = math.min(old, once(before)), math.min(new, once(split)) end
+				said = (said and said .. "; " or "") .. string.format("%.2f ms -> %.2f ms", old, new)
+				if new <= old * 1.2 or new <= old + 5 then break end
+			end
+		end)
+		if jit then jit.on() end
+		if not ok then error(err, 0) end
+		local n = 0
+		for _, l in ipairs(thinLog(split.split(net, it[2].center, 2000)).lines) do n = n + l.before end
+		print(string.format("     T9 %s: %s, %d points before", it[1], said, n))
+		truthy(new <= old * 1.2 or new <= old + 5, it[1] .. ", over every time: " .. said)
+	end
+end)
+
+------------------------------------------------------------------------
 -- assign (8)
 ------------------------------------------------------------------------
 
@@ -1002,6 +1457,28 @@ test("input: grabMetres turns 24 px into metres; unreadable points give 20 m", f
 	eq(input.grabMetres({ 1, 1 }, userdata()), input.GRAB_FALLBACK_M)
 	eq(input.grabMetres({ 1, 1 }, { 1, 1 }), input.GRAB_FALLBACK_M, "zero distance")
 	eq(input.grabMetres({}, {}), input.GRAB_FALLBACK_M)
+end)
+
+test("input: pickPx takes the nearest point within 36 px, less where the points stand close", function()
+	eq(input.pickPx({ { 0, 0 } }, 36, 0), 1, "a lone point")
+	eq(input.pickPx({ { 0, 0 } }, 0, 37), nil)
+	local far = { { 0, 0 }, { 200, 0 }, { 200, 200 } }
+	local i, d = input.pickPx(far, 200, 30)
+	eq(i, 2); near(d, 30)
+	-- 40 px apart: 13.3 px each, the middle of the edge is free
+	local close = { { 0, 0 }, { 40, 0 }, { 400, 0 } }
+	eq(input.pickPx(close, 13, 0), 1); eq(input.pickPx(close, 14, 0), nil)
+	eq(input.pickPx(close, 27, 0), 2); eq(input.pickPx(close, 20, 0), nil)
+	-- never under 12 px, the nearer one there, the lower index on a tie
+	local tight = { { 0, 0 }, { 10, 0 } }
+	eq(input.pickPx(tight, -12, 0), 1); eq(input.pickPx(tight, -13, 0), nil)
+	eq(input.pickPx(tight, 6, 0), 2); eq(input.pickPx(tight, 5, 0), 1, "tie")
+	-- the points without a place on the screen take nothing, nor do they
+	-- narrow the others
+	eq(input.pickPx({ false, { 0 / 0, 0 }, { 5, 0 }, false }, 30, 0), 3)
+	eq(input.pickPx({}, 0, 0), nil); eq(input.pickPx(nil, 0, 0), nil)
+	eq(input.pickPx({ false }, 0, 0), nil)
+	eq(input.pickPx(far, 0 / 0, 0), nil); eq(input.pickPx(far, nil, 0), nil)
 end)
 
 test("input: pick takes the nearest point in reach, the lower index on a tie", function()
@@ -5262,6 +5739,44 @@ test("controller: edit drags a point and sends move with snap; a click on a poin
 	ctl.press(c, { 1100, 1000 }, 20)
 	used, ev = ctl.click(c, { 1100, 1000 })
 	eq(used, true); eq(ev, nil)
+end)
+
+test("controller: the point measured on the screen is the one all ways take; false is none; far deletes nothing", function()
+	local c, s, w, nId = ctlWithZones()
+	ctl.select(c, nId)
+	local at, off = { 1000, 1000 }, { 1300, 1300 }
+	-- the number wins over the metres, on or off the terrain
+	ctl.move(c, at, 20, 20, 3); eq(c.hover.i, 3)
+	ctl.move(c, nil, nil, nil, 2); eq(c.hover.i, 2)
+	ctl.move(c, nil, nil, nil, false); eq(c.hover, nil)
+	eq(ctl.press(c, off, nil, nil, 3), true); eq(c.drag.i, 3)
+	-- held where it is, not at the mouse
+	eq(c.drag.p[1], 1100); eq(c.drag.p[2], 1050)
+	-- released without a move: nothing is sent; out and back it is
+	local used, ev = ctl.click(c, nil); eq(used, true); eq(ev, nil)
+	ctl.press(c, off, nil, nil, 3); c.drag.out = true
+	used, ev = ctl.click(c, nil); eq(ev.name, E.move); eq(ev.param.p[1], 1100)
+	-- false: no point, whatever the metres say; a number the zone does not
+	-- have is none either
+	eq(ctl.press(c, at, 20, nil, false), false); eq(ctl.press(c, at, 20, nil, 9), false)
+	-- a click beside a lit point keeps the zone
+	ctl.click(c, off, nil, nil, 1); eq(c.selected, nId); eq(c.mode, "edit")
+	-- the right-click: far keeps all, on the mark it deletes, off any it leaves
+	used, ev = ctl.right(c, at, 20, 1, 1, true)
+	eq(used, true); eq(ev, nil); eq(c.selected, nId)
+	used, ev = ctl.right(c, off, 20, 2, 2); eq(ev.name, E.delPoint); eq(ev.param.i, 2)
+	used, ev = ctl.right(c, at, 20, 3, false); eq(ev, nil); eq(c.mode, "idle")
+end)
+
+test("controller: heldPoint is the dragged point, none while an added one is not in the zone yet", function()
+	local c, s, w, nId = ctlWithZones()
+	ctl.setSnap(c, false); ctl.select(c, nId)
+	eq(ctl.heldPoint(c), nil)
+	ctl.press(c, { 1000, 1000 }, 20); eq(ctl.heldPoint(c), 1)
+	ctl.click(c, { 1000, 1000 }); eq(ctl.heldPoint(c), nil)
+	ctl.double(c, { 1050, 1002 }, 20)
+	c.drag.rev = 5
+	eq(ctl.heldPoint(c), nil, "2 is the old corner's number")
 end)
 
 test("controller: with Snap off a crossing drop is refused before sending", function()

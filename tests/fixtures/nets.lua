@@ -94,4 +94,146 @@ function nets.crossing()
 	return f
 end
 
+------------------------------------------------------------------------
+-- curved streets (the thinning tests)
+------------------------------------------------------------------------
+
+-- a point of the cubic Hermite curve at s (0..1): the street as the game
+-- has it, worked out here so the tests do not lean on geom.lua
+local function onCurve(h, s)
+	local s2, s3 = s * s, s * s * s
+	local a, b, c, d = 2 * s3 - 3 * s2 + 1, s3 - 2 * s2 + s, 3 * s2 - 2 * s3, s3 - s2
+	return { a * h[1][1] + b * h[3][1] + c * h[2][1] + d * h[4][1],
+		a * h[1][2] + b * h[3][2] + c * h[2][2] + d * h[4][2] }
+end
+nets.onCurve = onCurve
+
+local function distSeg(p, a, b)
+	local dx, dy = b[1] - a[1], b[2] - a[2]
+	local l2 = dx * dx + dy * dy
+	local t = l2 > 0 and ((p[1] - a[1]) * dx + (p[2] - a[2]) * dy) / l2 or 0
+	t = math.max(0, math.min(1, t))
+	local ex, ey = p[1] - a[1] - t * dx, p[2] - a[2] - t * dy
+	return math.sqrt(ex * ex + ey * ey)
+end
+nets.distSeg = distSeg
+
+function nets.distLine(p, pts)
+	local best = math.huge
+	for i = 2, #pts do best = math.min(best, distSeg(p, pts[i - 1], pts[i])) end
+	return best
+end
+
+-- the street from node a to node b along the curve h = {p0, p1, t0, t1},
+-- as world.readNet gives it: 3 bends and how far the curve strays from
+-- them (err, from 64 points a piece). curve = h is for the tests only
+function nets.curved(id, a, b, h)
+	local pts = {}
+	for i = 0, 4 do pts[i + 1] = onCurve(h, i / 4) end
+	local err = 0
+	for i = 0, 3 do
+		for k = 1, 63 do
+			err = math.max(err, distSeg(onCurve(h, (i + k / 64) / 4), pts[i + 1], pts[i + 2]))
+		end
+	end
+	return { id = id, a = a, b = b, mid = { pts[2], pts[3], pts[4] }, err = err, curve = h }
+end
+
+-- a street out of the centre along a list of points, one node each
+-- (ids from `base` + 1 on), added to a net
+function nets.addRoad(f, base, pts, err)
+	local prev = f.center
+	for i, p in ipairs(pts) do
+		f.nodes[base + i] = { p[1], p[2] }
+		f.edges[#f.edges + 1] = { id = base + i, a = prev, b = base + i, err = err }
+		prev = base + i
+	end
+	return f
+end
+
+-- numbers in [0, 1) that are the same on every machine and in both passes
+local function random(seed)
+	local s = seed * 7919 % 2147483646 + 1
+	return function()
+		s = s * 16807 % 2147483647
+		return s / 2147483647
+	end
+end
+nets.random = random
+
+-- a town: a grid of (2n + 1)^2 junctions, `step` m apart, moved about, some
+-- streets missing, the others curved (up to `bend` radians off the straight
+-- way at each end). The centre is the middle junction, always with its 4
+-- streets
+function nets.town(seed, opt)
+	opt = opt or {}
+	local n, step, bend = opt.n or 4, opt.step or 90, opt.bend or 0.6
+	local rnd = random(seed)
+	local function r(a) return (rnd() * 2 - 1) * a end
+	local function id(i, j) return (i + n) * 1000 + j + n + 1 end
+	local f = { center = id(0, 0), nodes = {}, edges = {} }
+	for i = -n, n do
+		for j = -n, n do f.nodes[id(i, j)] = { i * step + r(step * 0.25), j * step + r(step * 0.25) } end
+	end
+	local function add(a, b, always)
+		local gone = rnd() < (opt.missing or 0.12)
+		local p, q = f.nodes[a], f.nodes[b]
+		local dx, dy = q[1] - p[1], q[2] - p[2]
+		local len, u = math.sqrt(dx * dx + dy * dy), math.atan2(dy, dx)
+		local x, y = u + r(bend), u + r(bend)
+		if gone and not always then return end
+		f.edges[#f.edges + 1] = nets.curved(#f.edges + 1, a, b, { p, q,
+			{ len * math.cos(x), len * math.sin(x) }, { len * math.cos(y), len * math.sin(y) } })
+	end
+	for i = -n, n do
+		for j = -n, n do
+			if i < n then add(id(i, j), id(i + 1, j), j == 0 and (i == 0 or i == -1)) end
+			if j < n then add(id(i, j), id(i, j + 1), i == 0 and (j == 0 or j == -1)) end
+		end
+	end
+	return f
+end
+
+-- road A runs east and dips to the south by `depth` between 480 and 520 m;
+-- road B comes from the north-east into the dip without touching A. Take
+-- the dip's points out of A and the two cross
+function nets.dip(depth)
+	local f = nets.star({ 180, 270 }, 900)
+	nets.addRoad(f, 100, { { 480, 0 }, { 500, -depth }, { 520, 0 }, { 900, 0 } })
+	nets.addRoad(f, 200, { { 300, 60 }, { 400, 30 }, { 500, -0.8 * depth }, { 600, 30 }, { 900, 300 } })
+	return f
+end
+
+-- two short dead ends to the north-east that cross 15 m out, where their
+-- lines become one: only a sliver of land lies between the two (cut down
+-- from a random town whose parcels no longer merged)
+function nets.sliver()
+	return { center = 0, nodes = { [0] = { 0, 0 }, [1] = { 35, -5 }, [2] = { -5, -15 }, [3] = { 25, 25 } }, edges = {
+		{ id = 1, a = 0, b = 1, mid = { { 10, 10 } } }, { id = 2, a = 0, b = 2 },
+		{ id = 3, a = 3, b = 0, mid = { { 20, 15 } } } } }
+end
+
+-- 4 roads of `count` short streets each, waving by `amp`: the longest
+-- lines there can be
+function nets.waves(count, step, amp)
+	local f = { center = 0, nodes = { [0] = { 0, 0 } }, edges = {} }
+	for k = 0, 3 do
+		local co, si = math.cos(k * math.pi / 2), math.sin(k * math.pi / 2)
+		local prev = 0
+		for i = 1, count do
+			local function at(t)
+				local u, v = t * step, amp * math.sin(t * step / 60)
+				return { u * co - v * si, u * si + v * co }
+			end
+			local id = (k + 1) * 1000 + i
+			local p = at(i)
+			f.nodes[id] = p
+			f.edges[#f.edges + 1] = { id = id, a = prev, b = id, err = 0.1,
+				mid = { at(i - 0.75), at(i - 0.5), at(i - 0.25) } }
+			prev = id
+		end
+	end
+	return f
+end
+
 return nets

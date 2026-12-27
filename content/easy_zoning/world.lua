@@ -146,13 +146,14 @@ function world.readEdge(e)
 end
 
 -- the bends of a street from its two nodes and tangents (the game edge is
--- a cubic Hermite curve)
+-- a cubic Hermite curve), and how far the curve strays from the line
+-- through them (nil without tangents): split leaves out points by it
 function world.bends(st)
 	if not st.t0 or not st.t1 then return {} end
 	local pts = geom.hermite(st.a, st.b, st.t0, st.t1, world.CURVE_STEPS)
 	local mid = {}
 	for i = 2, #pts - 1 do mid[#mid + 1] = pts[i] end
-	return mid
+	return mid, geom.hermiteErr(st.a, st.b, st.t0, st.t1, world.CURVE_STEPS)
 end
 
 -- The street network in a circle as split.fromEdges's table. Only streets
@@ -164,7 +165,8 @@ function world.readNet(x, y, r)
 		if st then
 			nodes[st.n0] = { st.a[1], st.a[2] }
 			nodes[st.n1] = { st.b[1], st.b[2] }
-			edges[#edges + 1] = { id = e, a = st.n0, b = st.n1, mid = world.bends(st) }
+			local mid, err = world.bends(st)
+			edges[#edges + 1] = { id = e, a = st.n0, b = st.n1, mid = mid, err = err }
 		end
 	end
 	return split.fromEdges(nodes, edges), #edges

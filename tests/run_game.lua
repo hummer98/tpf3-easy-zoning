@@ -169,6 +169,7 @@ _ = function(s) return s end
 
 local P = "hummer_easy_zoning::/easy_zoning/"
 local world = require(P .. "world.lua")
+local split = require(P .. "split.lua")
 
 ------------------------------------------------------------------------
 -- world.lua on the stub
@@ -188,6 +189,40 @@ test("world: the net in a circle, with bends; the nearest junction", function()
 	eq(world.nearestNode(nil, 0, 0), nil)
 	eq(world.nearestNode(net, 0 / 0, 0), nil)
 	eq(#world.bends({ a = { 0, 0 }, b = { 1, 0 } }), 0, "no tangents, no bends")
+end)
+
+-- T11: the error of a street's bends goes from readNet
+-- through fromEdges to the thinning; lost on the way, it would show as a
+-- tolerance of 6 m and nothing else
+test("thin T11: the error readNet measures reaches the thinning", function()
+	local function eastTol(tangents)
+		resetMap(); addCross()
+		if tangents then map[2001][CT.BASE_EDGE].tangent0, map[2001][CT.BASE_EDGE].tangent1 = tangents[1], tangents[2] end
+		local net = world.readNet(0, 0, 300)
+		for _, e in ipairs(net[1000].edges) do
+			if e.id == 2001 then truthy(type(e.err) == "number", "the edge out of the centre has its error") end
+		end
+		for _, e in ipairs(net[1001].edges) do truthy(type(e.err) == "number", "and the edge back") end
+		local r = split.split(net, 1000, 350)
+		truthy(r.ok, r.why)
+		for _, t in ipairs(r.trace) do
+			if t.why == "thin" then
+				for k, l in ipairs(r.lines) do if l.edges[1] == 2001 then return t.lines[k].tol, #l.pts end end
+			end
+		end
+	end
+	eq(eastTol(), 6, "a straight street")
+	-- 400 m that leave and arrive 25 degrees off the straight way
+	local a = math.rad(25)
+	local tol = eastTol({ v3(400 * math.cos(a), 400 * math.sin(a)), v3(400 * math.cos(a), -400 * math.sin(a)) })
+	truthy(tol < 6 and tol > 0, "a curved street: " .. tostring(tol))
+	-- far too curved: every point stays
+	a = math.rad(80)
+	local t0, n = eastTol({ v3(900 * math.cos(a), 900 * math.sin(a)), v3(900 * math.cos(a), -900 * math.sin(a)) })
+	eq(t0, 0); eq(n, 5)
+	-- no tangents: no bends and no error to tell
+	local mid, err = world.bends({ a = { 0, 0 }, b = { 1, 0 } })
+	eq(#mid, 0); eq(err, nil)
 end)
 
 test("world: a long street passing close to a snapped point is in the net read for it", function()
@@ -1622,6 +1657,10 @@ local function layerSetup()
 	}
 	api.gui.byId = { isVisibleRecursive = function(id) return G.visible[id] == true end }
 	api.gui.contextHelper = { collectSubjectStates = function() return G.subj end }
+	-- a water far below the ground: one that cannot be read is logged
+	CT.TERRAIN = 9
+	map[WORLD] = map[WORLD] or {}
+	map[WORLD][CT.TERRAIN] = { waterLevel = -1000 }
 	local R, ug = fakeReact()
 	G.R = R
 	local env = loadContent("gui/easy_zoning/layer.script.lua")
@@ -1703,6 +1742,7 @@ local function layerTeardown()
 	api.gui.byId, api.gui.contextHelper, api.type.Clock = nil, nil, nil
 	api.engine.util.town, api.engine.util.getEntityName = nil, nil
 	map[900] = nil
+	CT.TERRAIN, api.engine.terrain = nil, nil
 end
 
 test("layer: the button opens the window; the junction tool, N, rows, a zone selected on the map", function()
@@ -1942,7 +1982,8 @@ test("layer: the button opens the window; the junction tool, N, rows, a zone sel
 	local removedN = #zonesRemoved
 	setN = 0
 	api.gui.mission.setZone = function(key, ...) setN = setN + 1; return setZone(key, ...) end
-	truthy(sel.onProcessMouseEvent({ type = T.Moved, button = 0, x = 105, y = 65 }))
+	-- (108, 68): out of the click's reach of the press, within it nothing moves
+	truthy(sel.onProcessMouseEvent({ type = T.Moved, button = 0, x = 108, y = 68 }))
 	truthy(sel.onProcessMouseEvent({ type = T.Moved, button = 0, x = 110, y = 70 }))
 	eq(setN, 4, "two marks a move")
 	for k = removedN + 1, #zonesRemoved do
@@ -2479,8 +2520,10 @@ end)
 -- window. The scene: the window open, three zones (5 auto commercial, 6 N,
 -- 7 auto industrial), the mouse through the tool as the game sends it.
 local CTL = "hummer_easy_zoning::/gui/easy_zoning/controller.lua"
-local function zoneScene()
+-- prep(G), optional: runs before the window opens (tiltCamera)
+local function zoneScene(prep)
 	local G = layerSetup()
+	if prep then prep(G) end
 	local R = G.R
 	G.tree.children[1].onValueChange(1)
 	G.render()
@@ -4774,6 +4817,640 @@ test("probe ext: state shows the watch; e2e.watch sends the way, the shift, or b
 	local r, why = C["e2e.watch"].run({ mode = "fast" }, ctx)
 	eq(r, nil); truthy(why:find("auto, town or circle"), why); eq(#ctx.sent, 0)
 	eq(C["e2e.watch"].tag, "changes"); eq(C.state.tag, "reads")
+end)
+
+------------------------------------------------------------------------
+-- grabbing a point on the screen, with a tilted camera over deep water
+-- (the user: 「eazy zoningの頂点がつかめないんですが」)
+------------------------------------------------------------------------
+
+-- A perspective camera south of zone 6 looking down at it, the ground 20 m
+-- under a water at 0 as the measured save had it. The camera of layerSetup
+-- looks straight down with a pixel a metre: there the sea bed and the
+-- surface are one place, and the defect does not show.
+local function tiltCamera(G)
+	local W, H, F = 2560, 1440, 4000
+	G.ground, G.water = -20, 0
+	G.eye, G.center = { 50, -600, 500 }, { 50, 30, 0 }
+	local function dot(a, b) return a[1] * b[1] + a[2] * b[2] + a[3] * b[3] end
+	local function axes()
+		local e, c = G.eye, G.center
+		local f = { c[1] - e[1], c[2] - e[2], c[3] - e[3] }
+		local l = math.sqrt(dot(f, f))
+		f = { f[1] / l, f[2] / l, f[3] / l }
+		local rl = math.sqrt(f[1] ^ 2 + f[2] ^ 2)
+		local r = { f[2] / rl, -f[1] / rl, 0 }
+		local u = { r[2] * f[3], -r[1] * f[3], r[1] * f[2] - r[2] * f[1] }
+		return f, r, u
+	end
+	local function vec(t) return { x = t[1], y = t[2], z = t[3] } end
+	-- a point behind the camera comes out mirrored, as the division gives it
+	function G.project(x, y, z)
+		local f, r, u = axes()
+		local d = { x - G.eye[1], y - G.eye[2], z - G.eye[3] }
+		local k = F / dot(d, f)
+		return math.floor(W / 2 + k * dot(d, r) + 0.5), math.floor(H / 2 - k * dot(d, u) + 0.5)
+	end
+	-- the pixel a mark at x, y is seen at: on the water or the ground
+	function G.px(x, y) return G.project(x, y, math.max(G.ground, G.water)) end
+	local cam = api.gui.camera
+	cam.world2Screen = function(v)
+		local x, y = G.project(v.x, v.y, v.z)
+		return { x = x, y = y }
+	end
+	cam.screen2World = function(v)
+		local f, r, u = axes()
+		local a, b = (v.x - W / 2) / F, (H / 2 - v.y) / F
+		local t = v.z == 0 and 1 or 100000
+		local o = {}
+		for k = 1, 3 do o[k] = G.eye[k] + t * (f[k] + a * r[k] + b * u[k]) end
+		return vec(o)
+	end
+	cam.traceToTerrain = function(n, far)
+		if G.noTerrain then return nil end
+		local t = (G.ground - n.z) / (far.z - n.z)
+		if not (t >= 0 and t <= 1) then return nil end
+		return { x = n.x + t * (far.x - n.x), y = n.y + t * (far.y - n.y), z = G.ground }
+	end
+	cam.getEye = function() return vec(G.eye) end
+	cam.getCenter = function() return vec(G.center) end
+	cam.getSize = function() return { x = W, y = H } end
+	map[WORLD][CT.TERRAIN].waterLevel = G.water
+	api.engine.terrain = { getHeightAt = function() return G.ground end }
+end
+
+-- zone 6 of zoneScene selected under that camera; its points on the
+-- screen are 500 px apart sideways and about 190 up and down
+local EDIT = "hummer_easy_zoning_edit"
+local function tiltScene(prep)
+	local G = zoneScene(function(G)
+		tiltCamera(G)
+		if prep then prep(G) end
+	end)
+	local T = api.gui.mouse.Event.Type
+	function G.ev(kind, x, y, button)
+		return G.action().children[1].onProcessMouseEvent({ type = T[kind], button = button or 0, x = x, y = y })
+	end
+	function G.at(x, y, dx, dy)
+		local a, b = G.px(x, y)
+		return a + (dx or 0), b + (dy or 0)
+	end
+	-- the point under the mouse as the window has it, nil when none
+	function G.lit()
+		local h = G.peek().hover
+		return h and h.kind == "point" and h.i or nil
+	end
+	-- the middle and the half side of a mark on the map, nil when not drawn
+	function G.sq(name)
+		local z = zonesSet[EDIT .. name]
+		if not z then return nil end
+		return (z.pts[1].x + z.pts[3].x) / 2, (z.pts[1].y + z.pts[3].y) / 2, (z.pts[3].x - z.pts[1].x) / 2
+	end
+	-- setZone calls made by f
+	function G.sets(f)
+		local set, n = api.gui.mission.setZone, 0
+		api.gui.mission.setZone = function(...)
+			n = n + 1
+			return set(...)
+		end
+		f()
+		api.gui.mission.setZone = set
+		return n
+	end
+	G.ask("select", { id = 6 })
+	eq(G.peek().selected, 6, "zone 6 is selected")
+	return G
+end
+
+-- the prep of a scene on land, above the water
+local function onLand(G)
+	G.ground = 0
+	map[WORLD][CT.TERRAIN].waterLevel = -30
+end
+
+local function closeTo(a, b, tol, msg)
+	truthy(type(a) == "number" and math.abs(a - b) <= tol, (msg or "not close") .. ": " .. tostring(a) .. " / " .. b)
+end
+
+test("grab T1/T9: over water the mouse is on the surface; land and an unread water as before", function()
+	-- the first point of a drawn polygon is the world point under the mouse
+	local function under(prep)
+		local G = tiltScene(prep)
+		G.ask("mode", { mode = "R", shape = "poly" })
+		G.ev("Pressed", G.project(60, -150, 0)); G.ev("Released", G.project(60, -150, 0))
+		local d = G.peek().draft
+		layerTeardown()
+		return d.pts[1][1], d.pts[1][2]
+	end
+	local x, y = under()
+	closeTo(x, 60, 0.5); closeTo(y, -150, 0.5, "on the water's surface")
+	-- the ground above the water: the ground's own point
+	local G
+	x, y = under(function(g) G = g; g.ground = 0; map[WORLD][CT.TERRAIN].waterLevel = -30 end)
+	closeTo(x, 60, 0.5); closeTo(y, -150, 0.5, "on land")
+	-- the water not readable: the sea bed, beyond the surface's point
+	x, y = under(function() CT.TERRAIN = nil end)
+	truthy(y > -140, "the sea bed as before: " .. y)
+	truthy(G, "the scene ran")
+end)
+
+test("grab T2/T9: a point is taken within 36 px on the screen, the same up, down and sideways", function()
+	local G = tiltScene()
+	for i, p in ipairs({ { 0, 0 }, { 100, 0 }, { 100, 60 }, { 0, 60 } }) do
+		for _, o in ipairs({ { 0, 0 }, { 36, 0 }, { -36, 0 }, { 0, 36 }, { 0, -36 } }) do
+			G.ev("Moved", G.at(p[1], p[2], o[1], o[2]))
+			eq(G.lit(), i, "point " .. i .. " at " .. o[1] .. "," .. o[2])
+		end
+		for _, o in ipairs({ { 37, 0 }, { -37, 0 }, { 0, 37 }, { 0, -37 } }) do
+			G.ev("Moved", G.at(p[1], p[2], o[1], o[2]))
+			eq(G.lit(), nil, "point " .. i .. " at " .. o[1] .. "," .. o[2])
+		end
+	end
+	-- the sky behind a point near the horizon has no ground: still taken
+	G.noTerrain = true
+	G.ev("Moved", G.at(100, 60, 5, -5))
+	eq(G.lit(), 3)
+	G.ev("Moved", G.at(100, 60, 60, -60))
+	eq(G.lit(), nil, "no point stays lit off the ground")
+	layerTeardown()
+end)
+
+test("grab T3/T10: points behind the camera, unread or outside the window are not taken", function()
+	local G = tiltScene()
+	-- in the middle of the zone, looking north: the points 1 and 2 are
+	-- behind and come out mirrored on the screen
+	G.eye, G.center = { 50, 30, 20 }, { 50, 60, 0 }
+	local mx, my = G.px(0, 0)
+	G.ev("Moved", mx, my)
+	eq(G.lit(), nil, "the mirror of a point behind")
+	G.eye, G.center = { 50, -600, 500 }, { 50, 30, 0 }
+	local w2s = api.gui.camera.world2Screen
+	for _, bad in ipairs({ function() return nil end, function() return { x = 0 / 0, y = 0 / 0 } end }) do
+		api.gui.camera.world2Screen = bad
+		G.ev("Moved", G.at(100, 60))
+		eq(G.lit(), nil)
+	end
+	api.gui.camera.world2Screen = w2s
+	-- the window ends just left of the point
+	local px, py = G.px(100, 60)
+	api.gui.camera.getSize = function() return { x = px - 1, y = 1440 } end
+	G.ev("Moved", px - 5, py)
+	eq(G.lit(), nil, "a point outside the window")
+	eq(#G.printed, 0, G.printed[1])
+	layerTeardown()
+end)
+
+test("grab T10: with the whole zone behind the camera no mirror inside the window is taken", function()
+	local G = tiltScene(onLand)
+	G.eye, G.center = { 50, 300, 50 }, { 50, 400, 68.5 }
+	for i, p in ipairs({ { 0, 0 }, { 100, 0 }, { 100, 60 }, { 0, 60 } }) do
+		local x, y = G.px(p[1], p[2])
+		truthy(x > 0 and x < 2560 and y > 0 and y < 1440, "the scene: mirror " .. i .. " at " .. x .. "," .. y)
+		G.ev("Moved", x, y)
+		eq(G.lit(), nil, "the mirror of point " .. i)
+		eq(G.peek().aim.fallback, false, "measured on the screen")
+		G.ev("Pressed", x, y)
+		eq(G.peek().drag, nil, "nor taken by a press")
+	end
+	layerTeardown()
+end)
+
+test("grab M5: a water that cannot be read is logged once, however often the window opens", function()
+	local function lines(G)
+		local n = 0
+		for _, l in ipairs(G.printed) do if l:find("water") then n = n + 1 end end
+		return n
+	end
+	local function openAgain(G)
+		for _, f in ipairs(G.R.unmounts) do f() end
+		G.R.unmounts, G.R.mounts = {}, {}
+		G.render()
+		for _, f in ipairs(G.R.mounts) do f() end
+	end
+	for _, how in ipairs({ "type", "component", "level" }) do
+		local G = tiltScene(function()
+			if how == "type" then CT.TERRAIN = nil
+			elseif how == "component" then map[WORLD][CT.TERRAIN] = nil
+			else map[WORLD][CT.TERRAIN].waterLevel = nil end
+		end)
+		eq(lines(G), 1, how)
+		openAgain(G); openAgain(G)
+		eq(lines(G), 1, how .. ": not again")
+		layerTeardown()
+	end
+	local G = tiltScene()
+	openAgain(G)
+	eq(lines(G), 0, "a water that was read")
+	layerTeardown()
+end)
+
+test("grab T4: the lit point is the one a press takes, on every pixel around it", function()
+	local G = tiltScene()
+	local lit, none = 0, 0
+	for dx = -45, 45, 15 do
+		for dy = -45, 45, 15 do
+			local x, y = G.at(100, 60, dx, dy)
+			G.ev("Moved", x, y)
+			local i = G.lit()
+			G.ev("Pressed", x, y)
+			local d = G.peek().drag
+			eq(d and d.i, i, "at " .. dx .. "," .. dy)
+			if i then
+				lit = lit + 1
+				G.ev("Released", x, y)
+			else
+				-- no release: a click off the zone would leave it
+				none = none + 1
+			end
+		end
+	end
+	truthy(lit > 0 and none > 0, "both were met")
+	eq(#sentCmds, 0, "no press alone moved a point")
+	layerTeardown()
+end)
+
+test("grab T5/T14: a press moves nothing; a drag keeps the offset; out and back is still a drag", function()
+	local G = tiltScene()
+	local x, y = G.at(100, 60, 20, -15)
+	truthy(G.ev("Pressed", x, y), "taken")
+	local gx, gy = G.sq("_g")
+	eq(gx, 100); eq(gy, 60, "the point does not jump to the mouse")
+	-- the hand shakes 6 px and the timer looks at the held mouse
+	eq(G.sets(function()
+		G.ev("Moved", x + 6, y - 6)
+		G.R.timers[#G.R.timers]()
+	end), 0, "nothing drawn inside the slop")
+	G.ev("Released", x + 5, y)
+	eq(#sentCmds, 0, "no event")
+	eq(G.peek().drag, nil); eq(G.peek().selected, 6)
+	-- a drag: the point goes by what the mouse went, not to the mouse
+	G.ev("Pressed", x, y)
+	local tx, ty = G.at(120, 80, 20, -15)
+	G.ev("Moved", tx, ty)
+	gx, gy = G.sq("_g")
+	closeTo(gx, 120, 0.5); closeTo(gy, 80, 0.5)
+	-- the timer's look at the held mouse is the same place
+	G.R.timers[#G.R.timers]()
+	local hx, hy = G.sq("_g")
+	eq(hx, gx); eq(hy, gy)
+	G.ev("Released", tx, ty)
+	eq(#sentCmds, 1); eq(sentCmds[1].event, "hummer_easy_zoning.move"); eq(sentCmds[1].param.i, 3)
+	eq(sentCmds[1].param.p[1], gx); eq(sentCmds[1].param.p[2], gy, "sent as drawn")
+	-- out of the slop and back to the pressed pixel
+	G.ev("Pressed", x, y)
+	G.ev("Moved", x + 30, y)
+	G.ev("Moved", x, y)
+	G.ev("Released", x, y)
+	eq(#sentCmds, 2, "still a drag")
+	closeTo(sentCmds[2].param.p[1], 100, 0.5); closeTo(sentCmds[2].param.p[2], 60, 0.5)
+	layerTeardown()
+end)
+
+-- a right-click at a pixel, the mouse there before it
+local function rightAt(G, x, y)
+	G.step(20)
+	G.ev("Moved", x, y)
+	G.ev("Pressed", x, y, 2)
+	return G.ev("Clicked", x, y, 2)
+end
+
+test("grab T6/T12: a right-click deletes on the lit square; beside it, while lit, it does nothing", function()
+	local G = tiltScene()
+	G.ev("Moved", G.at(100, 60))
+	local _, _, half = G.sq("_p3")
+	-- on the square as it is seen: its sides and corners
+	local n = 0
+	for _, o in ipairs({ { 0, 0 }, { 0.9, 0 }, { -0.9, 0 }, { 0, 0.9 }, { 0, -0.9 }, { 0.9, 0.9 }, { -0.9, -0.9 } }) do
+		eq(rightAt(G, G.at(100 + o[1] * half, 60 + o[2] * half)), true)
+		n = n + 1
+		eq(#sentCmds, n, "deleted at " .. o[1] .. "," .. o[2])
+		eq(sentCmds[n].event, "hummer_easy_zoning.delPoint"); eq(sentCmds[n].param.i, 3)
+	end
+	local function nothing(x, y, what)
+		eq(rightAt(G, x, y), true, "the click is the tool's")
+		eq(#sentCmds, n, "nothing deleted at " .. what)
+		eq(G.lit(), 3, "still lit at " .. what)
+		eq(G.peek().selected, 6, "still selected at " .. what)
+	end
+	for _, o in ipairs({ { 1.2, 0 }, { -1.2, 0 }, { 0, 1.2 }, { 0, -1.2 }, { 1.2, 1.2 } }) do
+		local x, y = G.at(100 + o[1] * half, 60 + o[2] * half)
+		nothing(x, y, "square " .. o[1] .. "," .. o[2])
+	end
+	for _, o in ipairs({ { 36, 0 }, { 0, -36 } }) do
+		local x, y = G.at(100, 60, o[1], o[2])
+		nothing(x, y, "px " .. o[1] .. "," .. o[2])
+	end
+	rightAt(G, G.at(100, 60, 60, 0))
+	eq(#sentCmds, n); eq(G.peek().selected, nil, "off every point it leaves the zone, as before")
+	layerTeardown()
+end)
+
+test("grab M3: with the points taken by metres a right-click deletes within 12 px, as before", function()
+	local G = tiltScene(function(G)
+		onLand(G)
+		api.gui.camera.world2Screen = nil
+	end)
+	rightAt(G, G.at(100, 60, 10, 0))
+	eq(#sentCmds, 1); eq(sentCmds[1].event, "hummer_easy_zoning.delPoint"); eq(sentCmds[1].param.i, 3)
+	rightAt(G, G.at(100, 60, 20, 0))
+	eq(#sentCmds, 1); eq(G.peek().selected, nil)
+	layerTeardown()
+end)
+
+test("grab M7: a right-click in a drag calls it off and sends nothing, near the point's place or far", function()
+	for _, o in ipairs({ { 25, 0 }, { 0, -25 }, { 150, -90 } }) do
+		local G = tiltScene()
+		local x, y = G.at(100, 60)
+		local tx, ty = x + o[1], y + o[2]
+		G.ev("Pressed", x, y)
+		G.ev("Moved", tx, ty)
+		truthy(G.peek().drag, "the scene"); truthy(G.sq("_g"), "the scene")
+		G.step(20)
+		G.ev("Pressed", tx, ty, 2)
+		eq(G.ev("Clicked", tx, ty, 2), true)
+		local what = " at " .. o[1] .. "," .. o[2]
+		eq(G.peek().drag, nil, "called off" .. what); eq(G.sq("_g"), nil, "no grabbed mark" .. what)
+		-- the left button is still to come up
+		G.ev("Released", tx, ty); G.ev("Clicked", tx, ty)
+		eq(#sentCmds, 0, "nothing sent" .. what)
+		layerTeardown()
+	end
+end)
+
+test("grab T7: the lit mark is larger and drawn once; it goes with the drag, the zone and the tool", function()
+	local G = tiltScene()
+	local function half(i) return select(3, G.sq("_p" .. i)) end
+	local h3, h1 = half(3), half(1)
+	eq(G.sets(function() G.ev("Moved", G.at(100, 60, 3, 3)) end), 1, "the lit mark alone")
+	truthy(half(3) > h3 * 1.4, "larger: " .. half(3) .. " / " .. h3)
+	eq(half(1), h1)
+	eq(G.sets(function()
+		for k = 1, 10 do G.ev("Moved", G.at(100, 60, k, -k)) end
+	end), 0, "nothing on the same point")
+	eq(G.sets(function() G.ev("Moved", G.at(0, 0)) end), 2, "the old one back, the new one lit")
+	eq(half(3), h3); truthy(half(1) > h1 * 1.4)
+	-- a full draw while lit keeps it lit
+	G.gs = { revision = 2, last = {}, zones = G.gs.zones }
+	G.R.timers[#G.R.timers]()
+	truthy(half(1) > h1 * 1.4, "lit after a full draw")
+	eq(G.sets(function() G.ev("Moved", G.at(50, 30)) end), 1)
+	eq(half(1), h1)
+	-- a press: no lit mark while it lasts; let go without a move the mouse
+	-- is still on the point, lit at once
+	G.ev("Moved", G.at(100, 60))
+	G.ev("Pressed", G.at(100, 60))
+	closeTo(select(3, G.sq("_g")), h3, 0.01)
+	G.ev("Released", G.at(100, 60, 4, 0))
+	truthy(half(3) > h3 * 1.4, "lit after a press alone")
+	eq(G.lit(), 3)
+	-- a drag: the point is not where it was lit
+	G.ev("Pressed", G.at(100, 60))
+	G.ev("Moved", G.at(110, 70))
+	G.ev("Released", G.at(110, 70))
+	eq(half(3), h3); eq(G.lit(), nil)
+	-- also when it ends where the old place would still be lit
+	G.ev("Pressed", G.at(100, 60))
+	G.ev("Moved", G.at(100, 60, 20, 0))
+	G.ev("Released", G.at(100, 60, 20, 0))
+	eq(half(3), h3); eq(G.lit(), nil, "a short drag")
+	-- another zone selected: its points are not lit
+	G.ev("Moved", G.at(100, 60))
+	G.ask("select", { id = 5 })
+	local n = 0
+	for key, z in pairs(zonesSet) do
+		if key:find(EDIT .. "_p%d") then
+			n = n + 1
+			truthy((z.pts[3].x - z.pts[1].x) / 2 < h3 * 1.4, "a lit mark left: " .. key)
+		end
+	end
+	eq(n, 4)
+	for _, f in ipairs(G.R.unmounts) do f() end
+	for key in pairs(zonesSet) do truthy(not key:find(EDIT), "left on the map: " .. key) end
+	layerTeardown()
+end)
+
+test("grab: a point's number is read again when the game's answer renumbers the lit zone", function()
+	local G = tiltScene()
+	G.ev("Moved", G.at(100, 60))
+	eq(G.lit(), 3)
+	local zs = G.gs.zones
+	zs[2] = { id = 6, kind = "N", poly = { { 0, 0 }, { 100, 60 }, { 0, 60 } } }
+	G.gs = { revision = 2, last = {}, zones = zs }
+	G.R.timers[#G.R.timers]()
+	eq(G.lit(), 2)
+	layerTeardown()
+end)
+
+test("grab T8: the marks keep their size on the screen; a zoom draws them again once", function()
+	local G = tiltScene()
+	local function onScreen(name)
+		local x, y, h = G.sq(name)
+		local a = G.project(x - h, y, 0)
+		local b = G.project(x + h, y, 0)
+		return b - a
+	end
+	-- 24 px * 0.45 each way
+	for i = 1, 4 do closeTo(onScreen("_p" .. i), 21.6, 1.5, "point " .. i) end
+	G.ev("Moved", G.at(50, 30))
+	local function zoom(k)
+		for j = 1, 3 do G.eye[j] = G.center[j] + (G.eye[j] - G.center[j]) * k end
+	end
+	zoom(0.9)
+	eq(G.sets(function() G.ev("Moved", G.at(50, 30)) end), 0, "a small zoom draws nothing")
+	zoom(0.5)
+	truthy(G.sets(function() G.ev("Moved", G.at(50, 30)) end) >= 4, "drawn again")
+	for i = 1, 4 do closeTo(onScreen("_p" .. i), 21.6, 1.5, "zoomed, point " .. i) end
+	eq(G.sets(function() G.ev("Moved", G.at(50, 31)) end), 0, "once")
+	zoom(3)
+	truthy(G.sets(function() G.ev("Moved", G.at(50, 30)) end) >= 4, "out too")
+	-- and while a point is dragged
+	G.ev("Pressed", G.at(100, 60))
+	G.ev("Moved", G.at(110, 70))
+	zoom(0.5)
+	G.ev("Moved", G.at(110, 70))
+	closeTo(onScreen("_p1"), 21.6, 1.5, "zoomed in a drag")
+	closeTo(onScreen("_g"), 21.6, 1.5, "the grabbed one")
+	layerTeardown()
+end)
+
+test("grab T11: points 40 px apart leave the edge between them and the inside free", function()
+	local G = tiltScene()
+	-- 8 m sideways is about 40 px; the height is as many pixels
+	local w, h = 8, 13
+	local zs = G.gs.zones
+	zs[2] = { id = 6, kind = "N", poly = { { 50, 30 }, { 50 + w, 30 }, { 50 + w, 30 + h }, { 50, 30 + h } } }
+	G.gs = { revision = 2, last = {}, zones = zs }
+	G.R.timers[#G.R.timers]()
+	local ax = G.px(50, 30)
+	local bx = G.px(50 + w, 30)
+	closeTo(bx - ax, 40, 2, "the scene")
+	G.ev("Moved", G.at(50 + w / 2, 30))
+	eq(G.peek().hover.kind, "edge", "the middle of an edge")
+	G.ev("Moved", G.at(50, 30, -12, 0))
+	eq(G.lit(), 1, "12 px are always a point's")
+	G.ev("Moved", G.at(50, 30, -15, 0))
+	eq(G.lit(), nil, "but not 36 here")
+	G.ev("Moved", G.at(50 + w / 2, 30 + h / 2))
+	eq(G.peek().hover.kind, "zone")
+	G.click(G.at(50 + w / 2, 30 + h / 2))
+	eq(G.peek().selected, 6); eq(#sentCmds, 0)
+	layerTeardown()
+end)
+
+test("grab T13: a double-click on an edge near a point adds one point and moves none, told in either order", function()
+	-- what is sent by the double and the button's release, as text
+	local function sent(metres, order, drag)
+		local G = tiltScene()
+		-- along the edge from point 1: inside that point's 36 px
+		local x, y = G.at(metres, 0)
+		G.ev("Moved", x, y)
+		eq(G.lit(), 1, "the scene")
+		G.ev("Pressed", x, y); G.ev("Released", x, y); G.ev("Clicked", x, y)
+		for _, kind in ipairs(order) do eq(G.ev(kind, x, y), true, kind .. " is the tool's") end
+		local tx, ty = x + 4, y
+		if drag then tx, ty = G.at(20, -30) end
+		G.ev("Moved", tx, ty); G.ev("Released", tx, ty); G.ev("Clicked", tx, ty)
+		eq(sentCmds[1].event, "hummer_easy_zoning.addPoint")
+		closeTo(sentCmds[1].param.p[1], metres, 0.5)
+		eq(#sentCmds, drag and 2 or 1)
+		if drag then
+			local m = sentCmds[2]
+			eq(m.event, "hummer_easy_zoning.move"); eq(m.param.i, 2, "the new point"); eq(m.param.rev, 1)
+			closeTo(m.param.p[1], 20, 0.5); closeTo(m.param.p[2], -30, 0.5)
+		end
+		eq(G.peek().drag, nil)
+		local out = {}
+		for i, s in ipairs(sentCmds) do
+			out[i] = ("%s i=%s rev=%s %.3f,%.3f"):format(s.event, tostring(s.param.i), tostring(s.param.rev), s.param.p[1], s.param.p[2])
+		end
+		-- the next press is one of its own: another corner, at once
+		G.ev("Pressed", G.at(100, 60))
+		eq(G.peek().drag.i, 3, "a new press takes its corner")
+		layerTeardown()
+		return table.concat(out, "; ")
+	end
+	for _, metres in ipairs({ 3, 5 }) do
+		for _, drag in ipairs({ false, true }) do
+			local a = sent(metres, { "Pressed", "DoubleClicked" }, drag)
+			eq(sent(metres, { "DoubleClicked", "Pressed" }, drag), a, "the same in either order")
+		end
+	end
+end)
+
+test("grab M2: only the double's own press keeps its point; any other takes the corner it is on", function()
+	-- how many steps later and where the press after the double comes
+	for _, w in ipairs({ { 0, 100, 60, 3 }, { 3, 5, 0, 1 }, { 3, 100, 60, 3 } }) do
+		local G = tiltScene()
+		local x, y = G.at(5, 0)
+		G.ev("Pressed", x, y); G.ev("Released", x, y); G.ev("Clicked", x, y)
+		G.ev("DoubleClicked", x, y)
+		eq(G.peek().drag.i, 2, "the scene")
+		G.step(w[1])
+		G.ev("Pressed", G.at(w[2], w[3]))
+		eq(G.peek().drag.i, w[4], w[1] .. " steps later at " .. w[2] .. "," .. w[3])
+		layerTeardown()
+	end
+	-- kept once: a second press in the same step is a new one
+	local G = tiltScene()
+	local x, y = G.at(5, 0)
+	G.ev("DoubleClicked", x, y)
+	G.ev("Pressed", x, y)
+	eq(G.peek().drag.i, 2)
+	G.ev("Pressed", x, y)
+	eq(G.peek().drag.i, 1)
+	layerTeardown()
+end)
+
+test("grab T15: without world2Screen the points are taken by metres, as before", function()
+	for _, how in ipairs({ "world2Screen", "getEye", "raises" }) do
+		local G = tiltScene(function(G)
+			-- on land: the old reading is right there
+			G.ground = 0
+			map[WORLD][CT.TERRAIN].waterLevel = -30
+			if how == "raises" then
+				api.gui.camera.world2Screen = function() error("no") end
+			else
+				api.gui.camera[how] = nil
+			end
+		end)
+		G.ev("Moved", G.at(100, 60, 10, 0))
+		eq(G.lit(), 3, how)
+		eq(G.peek().aim.fallback, true, how)
+		G.ev("Moved", G.at(100, 60, 20, 0))
+		eq(G.lit(), nil, how .. ": 12 px, not 36")
+		G.ev("Pressed", G.at(100, 60, 2, 0))
+		G.ev("Moved", G.at(120, 80)); G.ev("Released", G.at(120, 80))
+		eq(#sentCmds, 1); closeTo(sentCmds[1].param.p[1], 120, 0.5)
+		eq(#G.printed, 0, G.printed[1])
+		layerTeardown()
+	end
+end)
+
+test("grab K: the probe's ui shows what the mouse was measured with", function()
+	local G = tiltScene()
+	local x, y = G.at(100, 60, 7, 5)
+	G.ev("Moved", x, y)
+	local a = G.peek().aim
+	eq(a.water, 0); eq(a.fallback, false); eq(a.hover, 3)
+	eq(a.mouse[1], x); eq(a.mouse[2], y)
+	eq(a.at[1], x - 7); eq(a.at[2], y - 5)
+	G.ev("Moved", G.at(50, 30))
+	a = G.peek().aim
+	eq(a.hover, nil); eq(a.at, nil); eq(a.fallback, false)
+	layerTeardown()
+end)
+
+-- which of the point marks 1..n are on the map, e.g. "1 2 4"
+local function pointMarks()
+	local out = {}
+	for i = 1, 9 do if zonesSet[EDIT .. "_p" .. i] then out[#out + 1] = i end end
+	return table.concat(out, " ")
+end
+
+test("grab T16: a dragged point leaves no mark where it was; the others stay and all come back", function()
+	-- on land, where the mouse and the marks agree without the water's fix
+	local G = tiltScene(function(G)
+		G.ground = 0
+		map[WORLD][CT.TERRAIN].waterLevel = -30
+	end)
+	eq(pointMarks(), "1 2 3 4")
+	-- (d) pressed only: one mark, where the point is
+	G.ev("Pressed", G.at(100, 60, 5, 5))
+	eq(pointMarks(), "1 2 4")
+	local x, y = G.sq("_g")
+	eq(x, 100); eq(y, 60)
+	-- (a, b) the first draw and the light one after it
+	for k = 1, 3 do
+		G.ev("Moved", G.at(100 + 10 * k, 60 + 5 * k, 5, 5))
+		eq(pointMarks(), "1 2 4", "move " .. k)
+		closeTo(G.sq("_g"), 100 + 10 * k, 0.5)
+	end
+	-- (c) a shape that is refused (the point over the far edge): the old
+	-- shape is shown with its point, and a good one drops it again
+	G.ev("Moved", G.at(-40, 30, 5, 5))
+	eq(pointMarks(), "1 2 3 4", "refused")
+	G.ev("Moved", G.at(110, 70, 5, 5))
+	eq(pointMarks(), "1 2 4", "good again")
+	-- (c) let go
+	G.ev("Released", G.at(110, 70, 5, 5))
+	eq(pointMarks(), "1 2 3 4", "let go"); eq(G.sq("_g"), nil)
+	-- (c) called off: Esc leaves the zone, selected again it has them all
+	G.ev("Pressed", G.at(100, 60)); G.ev("Moved", G.at(110, 70))
+	eq(pointMarks(), "1 2 4")
+	G.step(20)
+	G.R.inputs.IA_MENU_BACK()
+	eq(pointMarks(), ""); eq(G.sq("_g"), nil)
+	G.ask("select", { id = 6 })
+	eq(pointMarks(), "1 2 3 4")
+	-- an added point is not in the zone yet: no other point's mark goes
+	G.ev("DoubleClicked", G.at(50, 0))
+	eq(pointMarks(), "1 2 3 4"); truthy(G.sq("_g"), "the new point")
+	local zs = G.gs.zones
+	zs[2] = { id = 6, kind = "N", rev = 1, poly = { { 0, 0 }, { 50, 0 }, { 100, 0 }, { 100, 60 }, { 0, 60 } } }
+	G.gs = { revision = 2, last = {}, zones = zs }
+	G.R.timers[#G.R.timers]()
+	eq(pointMarks(), "1 3 4 5", "in the zone now, and held")
+	layerTeardown()
 end)
 
 test("content: no function the game's Lua lacks", function()

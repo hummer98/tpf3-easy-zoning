@@ -3,8 +3,9 @@
 -- the game script reads the street network into the table below and calls
 -- split.split; the unit tests feed the same table from fixtures.
 --
--- net[nodeId] = { pos = {x, y}, edges = { {id =, to =, pts = {{x, y}...}} } }
--- pts run from this node to node `to` (both ends included). Node and edge
+-- net[nodeId] = { pos = {x, y}, edges = { {id =, to =, pts = {{x, y}...}, err =} } }
+-- pts run from this node to node `to` (both ends included); err is how far
+-- the street itself strays from pts, in metres (nil: not at all). Node and edge
 -- ids may be numbers or the game's userdata; they are only used as keys
 -- and compared.
 local geom = require "hummer_easy_zoning::/easy_zoning/geom.lua"
@@ -20,6 +21,11 @@ split.MAX_EDGES = 256
 split.MAX_TURN = math.rad(45)    -- sharper than this at a junction is a break
 split.ARC_SEGMENTS = 16
 split.MAX_ROUNDS = 16            -- rounds of cutting crossing lines
+-- how far (m) a line may pass from the points it leaves out: 1 m less than
+-- half the narrowest town street (14 m), so it stays on the street. Where
+-- thinner lines would cross, the next one down is tried
+split.THIN_STEPS = { 6, 3, 1.5 }
+split.HALF_STREET = 7
 
 local finite = geom.finite
 local TAU = geom.TAU
@@ -40,7 +46,8 @@ end
 split.idLess = idLess
 
 -- the network from a node table and an edge list: nodes[id] = {x, y};
--- edges = { {id, a, b, mid = {{x, y}...}} } (mid: the bends from a to b)
+-- edges = { {id, a, b, mid = {{x, y}...}, err} } (mid: the bends from a to
+-- b; err: how far the street strays from them)
 function split.fromEdges(nodes, edges)
 	local net = {}
 	if type(nodes) ~= "table" then return net end
@@ -65,8 +72,8 @@ function split.fromEdges(nodes, edges)
 				local rev = {}
 				for i = #pts, 1, -1 do rev[#rev + 1] = pts[i] end
 				local ea, eb = net[e.a].edges, net[e.b].edges
-				ea[#ea + 1] = { id = e.id, to = e.b, pts = pts }
-				eb[#eb + 1] = { id = e.id, to = e.a, pts = rev }
+				ea[#ea + 1] = { id = e.id, to = e.b, pts = pts, err = e.err }
+				eb[#eb + 1] = { id = e.id, to = e.a, pts = rev, err = e.err }
 			end
 		end
 	end
@@ -107,7 +114,7 @@ local function streets(node)
 				if not validPt(e.pts[i]) then ok = false break end
 			end
 			local a = ok and startAngle(e.pts)
-			if a then out[#out + 1] = { id = e.id, to = e.to, pts = e.pts, angle = a } end
+			if a then out[#out + 1] = { id = e.id, to = e.to, pts = e.pts, err = e.err, angle = a } end
 		end
 	end
 	return out
@@ -166,6 +173,62 @@ local function choose4(list)
 	return best, bestScore
 end
 
+-- A table of points found by where they are: the lines are cut and joined
+-- anew on the way, so what is known of a point cannot go by its index. Kept
+-- in squares of 1 m; a point within geom.same's reach of a square's edge is
+-- in both, so looking up takes one square.
+local SAME = 2e-6 -- a little over geom.same's
+local function cellKey(ix, iy) return ix * 67108864 + iy end
+
+local function putAt(set, key, p, v)
+	local e = set[key]
+	while e do
+		if geom.same(e.p, p) then
+			if v < e.v then e.v = v end
+			return
+		end
+		e = e.next
+	end
+	set[key] = { p = p, v = v, next = set[key] }
+end
+
+-- the same point again keeps the smaller value
+local function put(set, p, v)
+	local ix, iy = math.floor(p[1] - SAME), math.floor(p[2] - SAME)
+	local jx, jy = math.floor(p[1] + SAME), math.floor(p[2] + SAME)
+	putAt(set, cellKey(ix, iy), p, v)
+	if jx ~= ix then putAt(set, cellKey(jx, iy), p, v) end
+	if jy ~= iy then
+		putAt(set, cellKey(ix, jy), p, v)
+		if jx ~= ix then putAt(set, cellKey(jx, jy), p, v) end
+	end
+end
+
+-- the smallest value of the points at p, or nil
+local function find(set, p)
+	local e, v = set[cellKey(math.floor(p[1]), math.floor(p[2]))], nil
+	while e do
+		if (not v or e.v < v) and geom.same(e.p, p) then v = e.v end
+		e = e.next
+	end
+	return v
+end
+
+-- how far a line may pass from a street's points: what the street strays
+-- from them comes off half its width. Junk for err leaves nothing, so the
+-- points stay
+local function allowance(err)
+	if err == nil then return split.THIN_STEPS[1] end
+	if not finite(err) or err < 0 then return 0 end
+	return math.max(0, math.min(split.THIN_STEPS[1], split.HALF_STREET - err))
+end
+
+-- a street a line follows: its points with their allowance
+local function noteStreet(marks, e)
+	local v = allowance(e.err)
+	for i = 1, #e.pts do put(marks.allow, e.pts[i], v) end
+end
+
 -- add the points of pts (from index `from`) to line, stopping where it
 -- leaves the square; true if it left
 local function extend(line, pts, from, c, R, ang)
@@ -181,18 +244,24 @@ local function extend(line, pts, from, c, R, ang)
 	return false
 end
 
-local function straightCut(line, c, R, ang)
+-- marks.keep holds the points the thinning must leave in: noted where they
+-- are made, as the joining and cutting that follows forgets them
+local function straightCut(line, c, R, ang, marks)
 	local a = endAngle(line.pts) or line.angle
 	local last = line.pts[#line.pts]
+	-- past here there is no street: moving the cut would move land from one
+	-- use to another
+	put(marks.keep, last, 0)
 	local p = geom.rayToSquare(last, a, c, R, ang)
 	if not geom.same(p, last) then line.pts[#line.pts + 1] = p end
 	line.why = "straight_cut"
 end
 
 -- follow one street from the centre until it leaves the square or breaks
-local function trace(net, centerId, c, R, ang, first, k, log)
+local function trace(net, centerId, c, R, ang, first, k, log, marks)
 	local line = { pts = { c }, edges = { first.id }, nodes = {}, angle = first.angle }
 	local seen = { [centerId] = true }
+	noteStreet(marks, first)
 	if extend(line, first.pts, 2, c, R, ang) then
 		line.why = "follow"
 		return line
@@ -202,7 +271,7 @@ local function trace(net, centerId, c, R, ang, first, k, log)
 		local node = net[cur]
 		if type(node) ~= "table" then
 			log[#log + 1] = { line = k, node = cur, why = "missing_node" }
-			straightCut(line, c, R, ang)
+			straightCut(line, c, R, ang, marks)
 			return line
 		end
 		seen[cur] = true
@@ -213,12 +282,12 @@ local function trace(net, centerId, c, R, ang, first, k, log)
 		end
 		if #out == 0 then
 			log[#log + 1] = { line = k, node = cur, why = "dead_end" }
-			straightCut(line, c, R, ang)
+			straightCut(line, c, R, ang, marks)
 			return line
 		end
 		if #line.edges >= split.MAX_EDGES then
 			log[#log + 1] = { line = k, node = cur, why = "limit" }
-			straightCut(line, c, R, ang)
+			straightCut(line, c, R, ang, marks)
 			return line
 		end
 		local inA = endAngle(line.pts) or line.angle
@@ -231,7 +300,7 @@ local function trace(net, centerId, c, R, ang, first, k, log)
 		end
 		if bestD > split.MAX_TURN + 1e-9 then
 			log[#log + 1] = { line = k, node = cur, why = "too_sharp", turn = math.deg(bestD) }
-			straightCut(line, c, R, ang)
+			straightCut(line, c, R, ang, marks)
 			return line
 		end
 		-- stop before going round to a node already passed (the plan's
@@ -239,11 +308,12 @@ local function trace(net, centerId, c, R, ang, first, k, log)
 		-- itself and the parcel loop round it
 		if best.to == nil or seen[best.to] then
 			log[#log + 1] = { line = k, node = cur, edge = best.id, why = "revisit" }
-			straightCut(line, c, R, ang)
+			straightCut(line, c, R, ang, marks)
 			return line
 		end
 		log[#log + 1] = { line = k, node = cur, edge = best.id, why = "pick", turn = math.deg(bestD) }
 		line.edges[#line.edges + 1] = best.id
+		noteStreet(marks, best)
 		if extend(line, best.pts, 2, c, R, ang) then
 			line.why = "follow"
 			return line
@@ -285,7 +355,8 @@ end
 
 -- cut a line after segment i at x and run on outward to the square
 -- (why stays "circle": the name is read in traces and the probe)
-local function cutAt(line, i, x, tail)
+local function cutAt(line, i, x, tail, marks)
+	put(marks.keep, x, 0)
 	local pts = {}
 	for k = 1, i do pts[k] = line.pts[k] end
 	if not geom.same(pts[#pts], x) then pts[#pts + 1] = x end
@@ -304,7 +375,7 @@ end
 -- a later line that reaches a node of an earlier one takes the earlier
 -- line's way on from there, so the two share a tail instead of crossing
 -- or running side by side
-local function merge(lines, log)
+local function merge(lines, log, marks)
 	for j = 2, #lines do
 		local lj = lines[j]
 		local done = false
@@ -314,6 +385,7 @@ local function merge(lines, log)
 					if ni.id == nj.id then
 						local li = lines[i]
 						local pts, edges = {}, {}
+						put(marks.keep, lj.pts[nj.pt], 0)
 						for k = 1, nj.pt do pts[k] = lj.pts[k] end
 						for k = ni.pt + 1, #li.pts do pts[#pts + 1] = li.pts[k] end
 						for k = 1, nj.edge do edges[k] = lj.edges[k] end
@@ -334,7 +406,7 @@ end
 
 -- cut crossing lines at the crossing, both running on to the square along
 -- the same ray from the centre: what is past the crossing is dropped
-local function resolveCrossings(lines, c, R, ang, log)
+local function resolveCrossings(lines, c, R, ang, log, marks)
 	for _ = 1, split.MAX_ROUNDS do
 		local found = false
 		for i = 1, #lines - 1 do
@@ -344,8 +416,8 @@ local function resolveCrossings(lines, c, R, ang, log)
 					local d = geom.dist(c, x)
 					local a = d > 1e-6 and geom.angle(x[1] - c[1], x[2] - c[2]) or lines[i].angle
 					local tail = geom.rayToSquare(x, a, c, R, ang)
-					cutAt(lines[i], si, x, tail)
-					cutAt(lines[j], sj, x, tail)
+					cutAt(lines[i], si, x, tail, marks)
+					cutAt(lines[j], sj, x, tail, marks)
 					log[#log + 1] = { line = i, with = j, at = { x[1], x[2] }, why = "circle" }
 					found = true
 					break
@@ -423,6 +495,119 @@ local function parcelsOk(parcels, R)
 	end
 	local full = 4 * R * R
 	return math.abs(sum - full) <= 1e-6 * full
+end
+
+-- the first and last point of every stretch that line b shares with line a
+-- must stay in both: the parcels close where a shared tail starts, and
+-- split.mergeParcels takes out the points two parcels have in common
+local function keepShared(a, b, keep)
+	local place = {}
+	-- from the end, so a point met twice counts as the first of them
+	for i = #b, 1, -1 do put(place, b[i], i) end
+	local at = {}
+	for i = 1, #a do at[i] = find(place, a[i]) or false end
+	for i = 1, #a do
+		local j = at[i]
+		if j and (at[i - 1] ~= j - 1 or at[i + 1] ~= j + 1) then put(keep, a[i], 0) end
+	end
+end
+
+-- The points of a line that are enough, from the centre out: from each
+-- point on to the farthest one whose straight way passes every point
+-- between within its allowance (allow[i], false = the point stays; none
+-- more than cap). Going on past a point that fails is worth it as long as
+-- there is a direction left that suits all points passed: lo..hi, measured
+-- from the direction of the first of them. Always outward, so two lines
+-- that share a stretch leave out the same points. (Douglas-Peucker leaves
+-- one point more on a right-angle curve.)
+local function thinned(pts, allow, cap)
+	local out = { pts[1] }
+	local n = #pts
+	local i = 1
+	while i < n do
+		local p = pts[i]
+		local good = { i + 1 }
+		local base, lo, hi
+		local reach = 0 -- nearer than this a way ends before a point passed
+		local j = i + 1
+		while allow[j] and j < n do
+			local q = pts[j]
+			local t = math.min(allow[j], cap)
+			local d = geom.dist(p, q)
+			if d > t then
+				local a, w = geom.angle(q[1] - p[1], q[2] - p[2]), math.asin(t / d)
+				if not base then base, lo, hi = a, -math.pi, math.pi end
+				local turn = (a - base + math.pi) % TAU - math.pi
+				lo, hi = math.max(lo, turn - w), math.min(hi, turn + w)
+				if lo > hi + 1e-9 then break end
+				reach = math.max(reach, d - t)
+			end
+			j = j + 1
+			q = pts[j]
+			d = geom.dist(p, q)
+			if d >= reach - 1e-9 and d > 1e-6 then
+				local turn = base and (geom.angle(q[1] - p[1], q[2] - p[2]) - base + math.pi) % TAU - math.pi or 0
+				if not base or (turn >= lo - 1e-9 and turn <= hi + 1e-9) then good[#good + 1] = j end
+			end
+		end
+		-- the directions say where a way may lead, the distance decides
+		local to = i + 1
+		for g = #good, 2, -1 do
+			local ok = true
+			for k = i + 1, good[g] - 1 do
+				if geom.segDist(pts[k], p, pts[good[g]]) > math.min(allow[k], cap) + 1e-9 then ok = false break end
+			end
+			if ok then to = good[g] break end
+		end
+		out[#out + 1] = pts[to]
+		i = to
+	end
+	return out
+end
+
+-- Leave out the points the lines can do without, all lines at once: a
+-- street's bends and the junctions passed. Returns the parcels of the new
+-- lines, or the ones given when no tolerance makes good parcels.
+local function thinLines(lines, parcels, c, R, ang, marks, log)
+	local keep = marks.keep
+	for k, l in ipairs(lines) do
+		put(keep, l.pts[1], 0)
+		put(keep, l.pts[#l.pts], 0)
+		for m = k + 1, #lines do keepShared(l.pts, lines[m].pts, keep) end
+	end
+	local allow, least = {}, {}
+	for k, l in ipairs(lines) do
+		allow[k] = {}
+		for i, p in ipairs(l.pts) do
+			-- a point of no street known here stays too
+			local v = not find(keep, p) and find(marks.allow, p)
+			allow[k][i] = v or false
+			if v then least[k] = math.min(least[k] or v, v) end
+		end
+	end
+	local function record(cap, new)
+		local out = { why = "thin", tol = cap, lines = {} }
+		for k, l in ipairs(lines) do
+			out.lines[k] = { before = #l.pts, after = #new[k].pts, tol = math.min(least[k] or cap, cap) }
+		end
+		log[#log + 1] = out
+	end
+	for _, cap in ipairs(split.THIN_STEPS) do
+		local new = {}
+		for k, l in ipairs(lines) do new[k] = { pts = thinned(l.pts, allow[k], cap) } end
+		local meet = false
+		for k = 1, #new - 1 do
+			for m = k + 1, #new do meet = meet or split.linesCross(new[k].pts, new[m].pts) end
+		end
+		local made = not meet and buildParcels(new, c, R, ang)
+		if made and parcelsOk(made, R) then
+			record(cap, new)
+			for k, l in ipairs(lines) do l.pts = new[k].pts end
+			return made
+		end
+	end
+	record(0, lines)
+	return parcels
 end
 
 -- the square's turn: the street out of the centre whose first edge is the
@@ -586,6 +771,7 @@ function split.split(net, centerId, R, angle)
 	end
 
 	local lines = {}
+	local marks = { allow = {}, keep = {} }
 	local order = {}
 	for _, e in ipairs(starts) do order[#order + 1] = e end
 	if extendAngle then order[#order + 1] = { angle = extendAngle, extension = true } end
@@ -598,14 +784,16 @@ function split.split(net, centerId, R, angle)
 			lines[k] = { pts = { c, geom.rayToSquare(c, e.angle, c, R, ang) }, edges = {}, nodes = {},
 				angle = e.angle, why = "extend_t" }
 		else
-			lines[k] = trace(net, centerId, c, R, ang, e, k, log)
+			lines[k] = trace(net, centerId, c, R, ang, e, k, log, marks)
 		end
 	end
 
-	merge(lines, log)
-	resolveCrossings(lines, c, R, ang, log)
+	merge(lines, log, marks)
+	resolveCrossings(lines, c, R, ang, log, marks)
 	local parcels = buildParcels(lines, c, R, ang)
-	if not parcelsOk(parcels, R) then
+	if parcelsOk(parcels, R) then
+		parcels = thinLines(lines, parcels, c, R, ang, marks, log)
+	else
 		-- the last resort: plain rays never cross. They can still coincide
 		-- (two streets leaving at the same angle), so check once more
 		for _, l in ipairs(lines) do rayLine(l, c, R, ang) end

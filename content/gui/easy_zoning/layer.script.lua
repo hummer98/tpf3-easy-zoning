@@ -81,7 +81,12 @@ local function build()
 	-- pixels the mouse may move between press and release for a click
 	local CLICK_SLOP = 6
 	-- the edit marks: a square of this many grab reaches per point
-	local MARK = 0.3
+	local MARK = 0.45
+	-- the mark of the point a press would take, against the others
+	local LIT = 1.6
+	-- the marks are drawn again when the camera came this much nearer to one
+	-- or went this much farther: they are squares on the map, not the screen
+	local RESCALE = 1.25
 	-- white: the edit points when no zone is read
 	local MARK_COLOR = { 1, 1, 1, 0.8 }
 	-- the uses as the panel's group lists them
@@ -108,6 +113,11 @@ local function build()
 		marks = {},      -- keys of the edit marks drawn
 		marked = {},     -- the same keys as a set
 		markH = nil,     -- the half size of the point marks last drawn
+		spots = {},      -- the points as last drawn: { x, y, z, depth, half }, depth nil when it was not read, half the side drawn
+		lit = nil,       -- the number of the point drawn lit
+		water = nil,     -- the height of the water, read when the window opens
+		waterErr = false, -- a water that could not be read was logged
+		aim = nil,       -- how the mouse was last measured against the points (the probe's aim)
 		draftDrawn = false, -- the last full draw showed a drag's draft
 		markSig = nil,   -- what the preview marks last drawn showed (drawn again when it moves)
 		bump = nil,      -- redraws the panel (set while it is mounted)
@@ -416,16 +426,110 @@ local function build()
 	-- the mouse
 	------------------------------------------------------------------------
 
-	-- the terrain point under a screen pixel; getTerrainPosition does not
-	-- follow the mouse while a button is held, so this is used throughout
+	local function finite(v)
+		return type(v) == "number" and v == v and math.abs(v) < math.huge
+	end
+
+	-- the height of the water's surface (one for the whole map), nil when it
+	-- cannot be read. Logged then: points under water are off the mouse
+	-- again, and nothing else tells why. Once, not at every opening
+	local function readWater()
+		local ok, z = pcall(function()
+			return api.engine.getComponent(api.engine.util.getWorld(), api.type.ComponentType.TERRAIN).waterLevel
+		end)
+		if ok and finite(z) then return z end
+		if not S.waterErr then
+			S.waterErr = true
+			log("could not read the water's height: " .. tostring(z))
+		end
+		return nil
+	end
+
+	-- the point on the map under a screen pixel; getTerrainPosition does not
+	-- follow the mouse while a button is held, so this is used throughout.
+	-- Over water it is the surface's: the zones and marks are drawn there,
+	-- and the sea bed the trace finds lies beyond it for a tilted camera (84 px
+	-- off at 20 m deep, measured on build 40464)
 	local function world(x, y)
 		local ok, p = pcall(function()
 			local near = api.gui.camera.screen2World(api.type.Vec3f.new(x, y, 0))
 			local far = api.gui.camera.screen2World(api.type.Vec3f.new(x, y, 1))
-			return api.gui.camera.traceToTerrain(near, far, 0, 60)
+			local q = api.gui.camera.traceToTerrain(near, far, 0, 60)
+			if q and S.water and finite(q.z) and q.z < S.water then
+				local t = (S.water - near.z) / (far.z - near.z)
+				if finite(t) and t >= 0 and t <= 1 then
+					return { x = near.x + t * (far.x - near.x), y = near.y + t * (far.y - near.y) }
+				end
+			end
+			return q
 		end)
 		if ok and p then return { p.x, p.y } end
 		return nil
+	end
+
+	-- the camera: its place, the way it looks (a unit vector) and the
+	-- window's size (nil when not read); nil when it cannot be read
+	local function readCamera()
+		local ok, cam = pcall(function()
+			local e, c = api.gui.camera.getEye(), api.gui.camera.getCenter()
+			local dx, dy, dz = c.x - e.x, c.y - e.y, c.z - e.z
+			local l = math.sqrt(dx * dx + dy * dy + dz * dz)
+			if not finite(l) or l <= 0 then return nil end
+			return { x = e.x, y = e.y, z = e.z, dx = dx / l, dy = dy / l, dz = dz / l }
+		end)
+		if not ok or not cam then return nil end
+		pcall(function()
+			local s = api.gui.camera.getSize()
+			if finite(s.x) and finite(s.y) and s.x > 0 and s.y > 0 then cam.w, cam.h = s.x, s.y end
+		end)
+		return cam
+	end
+
+	-- how far in front of the camera a place is, along its look; the metres
+	-- a pixel covers there grow with it
+	local function depthOf(cam, p)
+		return (p[1] - cam.x) * cam.dx + (p[2] - cam.y) * cam.dy + (p[3] - cam.z) * cam.dz
+	end
+
+	-- a point of a zone with the height it is drawn at: the ground or the
+	-- water over it. Raises when the ground cannot be read
+	local function grounded(p)
+		local z = api.engine.terrain.getHeightAt(api.type.Vec2f.new(p[1], p[2]))
+		if S.water and finite(z) and z < S.water then z = S.water end
+		return { p[1], p[2], z }
+	end
+
+	-- the pixel of a place with its height, nil when it has none. Raises
+	-- without the game's world2Screen
+	local function pixel(p)
+		local q = api.gui.camera.world2Screen(api.type.Vec3f.new(p[1], p[2], p[3]))
+		if q and finite(q.x) and finite(q.y) then return { q.x, q.y } end
+		return nil
+	end
+
+	-- The point of the zone being edited the mouse at x, y takes, measured
+	-- on the screen: as far up and down as sideways, whatever the camera's
+	-- tilt (a reach in metres shrinks to a few pixels up and down). Returns its
+	-- number or false, its distance and its pixel; nil when the screen places
+	-- cannot be read: the caller measures in metres then, as before.
+	local function aimAt(x, y, cam)
+		local out, hit, d, at = {}, nil, nil, nil
+		local ok = cam ~= nil and pcall(function()
+			for i, p in ipairs(controller.points(S.ctl)) do
+				local g = grounded(p)
+				local q = false
+				-- a place behind the camera comes out mirrored on the screen
+				if finite(g[3]) and depthOf(cam, g) > 0 then q = pixel(g) or false end
+				if q and cam.w and (q[1] < 0 or q[2] < 0 or q[1] > cam.w or q[2] > cam.h) then q = false end
+				out[i] = q
+			end
+			hit, d = input.pickPx(out, x, y)
+			hit = hit or false
+			at = hit and out[hit] or nil
+		end)
+		if not ok then hit, d, at = nil, nil, nil end
+		S.aim = { hover = hit or nil, at = at, fallback = hit == nil }
+		return hit, d, at
 	end
 
 	-- the reach in metres of px pixels at this pixel (to its right): a
@@ -441,6 +545,7 @@ local function build()
 	local function clearMarks()
 		for _, key in ipairs(S.marks) do unmark(key) end
 		S.marks, S.marked, S.draftDrawn, S.markSig = {}, {}, false, nil
+		S.lit, S.spots = nil, {}
 	end
 
 	local function mark(key, poly, color)
@@ -555,6 +660,92 @@ local function build()
 		overlayLook(keep)
 	end
 
+	-- The half side of the mark at p and p's spot (S.spots). By the metres a
+	-- pixel covers at p itself: one size for all, taken at the mouse, drew
+	-- the far points of a large zone too small to see. The middle and
+	-- a place beside it are read, level and across the look; h when they cannot be.
+	local function markHalf(p, cam, h)
+		if not cam then return h, {} end
+		local ok, half, spot = pcall(function()
+			local g = grounded(p)
+			local depth = depthOf(cam, g)
+			if not (finite(depth) and depth > 0) then return h, { g[1], g[2], g[3] } end
+			local l = math.sqrt(cam.dx * cam.dx + cam.dy * cam.dy)
+			local ux, uy = 1, 0
+			if l > 1e-6 then ux, uy = cam.dy / l, -cam.dx / l end
+			local step = depth * 0.05
+			local a, b = pixel(g), pixel({ g[1] + ux * step, g[2] + uy * step, g[3] })
+			local n = a and b and math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2) or 0
+			if n <= 0 then return h, {} end
+			return step / n * input.GRAB_PX * MARK, { g[1], g[2], g[3], depth }
+		end)
+		if not ok then return h, {} end
+		return half, spot
+	end
+
+	-- whether the camera moved so far to or from a point since the marks
+	-- were drawn that their size on the screen is off
+	local function rescaled(cam)
+		if not cam then return false end
+		for _, s in pairs(S.spots) do
+			local now = s[3] and depthOf(cam, s) or 0
+			-- a point behind the camera is not seen; one that was, is now
+			if now > 0 and (not s[4] or now > s[4] * RESCALE or now * RESCALE < s[4]) then return true end
+		end
+		return false
+	end
+
+	-- the point a press would take, to draw lit; none in a drag
+	local function litPoint(c)
+		local h = c.hover
+		if c.mode ~= "edit" or c.drag or not h or h.kind ~= "point" or h.id ~= c.selected then return nil end
+		return h.i
+	end
+
+	-- the mark of point i at p, drawn (again) lit or not
+	local function pointMark(i, p, cam)
+		-- white points read as no use: they take the selected zone's
+		local col = controller.markColor(S.ctl) or MARK_COLOR
+		local half, spot = markHalf(p, cam, S.markH)
+		S.spots[i] = spot
+		if i == S.lit then
+			half, col = half * LIT, { col[1], col[2], col[3], 1 }
+		end
+		spot.half = half
+		local key = EDIT_KEY .. "_p" .. i
+		if S.marked[key] then unmark(key) end
+		mark(key, square(p, half), col)
+	end
+
+	-- the mark of the dragged point, at the mouse's place for it
+	local function grabMark(cam)
+		local c, key = S.ctl, EDIT_KEY .. "_g"
+		if S.marked[key] then unmark(key) end
+		mark(key, square(c.drag.p, (markHalf(c.drag.p, cam, S.markH))), controller.markColor(c) or MARK_COLOR)
+	end
+
+	-- whether p, the mouse's place on the map, is on the mark of point i as
+	-- it is drawn: what is seen is what a right-click deletes
+	local function onMark(i, p)
+		local at = controller.points(S.ctl)[i]
+		if not p or not at then return false end
+		-- the dragged point has no mark of its own
+		local half = S.spots[i] and S.spots[i].half or (markHalf(at, readCamera(), S.markH))
+		return half ~= nil and math.abs(p[1] - at[1]) <= half and math.abs(p[2] - at[2]) <= half
+	end
+
+	-- lights the point the mouse came to and puts the last one back: only
+	-- these two are set, and only when it changes (a Moved comes all the time)
+	local function light(cam)
+		local want = litPoint(S.ctl)
+		if not S.open or want == S.lit then return end
+		local old = S.lit
+		S.lit = want
+		local pts = controller.points(S.ctl)
+		if old and pts[old] then pointMark(old, pts[old], cam) end
+		if want and pts[want] then pointMark(want, pts[want], cam) end
+	end
+
 	-- The marks of the mode: the points of the zone being edited and the
 	-- shape while a point is dragged, the first corner of an N zone and the
 	-- rectangle to the mouse, the zones of the junction while picking and
@@ -576,10 +767,15 @@ local function build()
 				drawDragZones(draft)
 				S.draftDrawn = true
 			end
-			-- white points read as no use: they take the selected zone's
-			local col = controller.markColor(c) or MARK_COLOR
-			for i, p in ipairs(controller.points(c)) do mark(EDIT_KEY .. "_p" .. i, square(p, h), col) end
-			if c.drag then mark(EDIT_KEY .. "_g", square(c.drag.p, h), col) end
+			local cam = readCamera()
+			S.lit = litPoint(c)
+			-- one mark for the dragged point: the grabbed one with the drag's
+			-- shape, its own while the zone's old shape shows
+			local held = draft and controller.heldPoint(c)
+			for i, p in ipairs(controller.points(c)) do
+				if i ~= held then pointMark(i, p, cam) end
+			end
+			if draft then grabMark(cam) end
 		elseif c.mode == "draw" then
 			-- the draft in its use's colour: the area under the points, the
 			-- first point doubled when a click there closes the polygon
@@ -626,9 +822,7 @@ local function build()
 		-- a refused shape shows the old one: the full draw handles that
 		if not draft or type(changed) ~= "table" then return drawMarks() end
 		drawDragZones(draft, changed)
-		local key = EDIT_KEY .. "_g"
-		unmark(key)
-		mark(key, square(c.drag.p, S.markH), controller.markColor(c) or MARK_COLOR)
+		grabMark(readCamera())
 	end
 
 	-- the window api the zone window and the migration dialog open in:
@@ -687,6 +881,34 @@ local function build()
 		return c.mode == "draw" and c.draft ~= nil and c.draft.kind == "poly"
 	end
 
+	-- The place on the map of the dragged point with the mouse at x, y; nil
+	-- when it does not move: off the terrain, or the mouse is not out of a
+	-- click's reach of its press yet (a click with a shaking hand moves
+	-- nothing). The point keeps the distance on the screen it was pressed at,
+	-- added here only: the shape drawn, the checks and what is sent all
+	-- follow from this place.
+	local function dragTo(x, y)
+		local d = S.ctl.drag
+		local g = d.px
+		-- the probe's drag has no press on the screen
+		if not g then return world(x, y) end
+		if not d.out then
+			if near({ x = x, y = y }, g) then return nil end
+			d.out = true
+		end
+		return world(x + g.dx, y + g.dy)
+	end
+
+	-- edit: what the mouse at x, y is over, p its place on the map
+	local function hoverAt(x, y, p, cam)
+		local hit = aimAt(x, y, cam)
+		-- the metres only for what they measure: a point when the
+		-- screen could not, an edge when no point is hit
+		local grab = hit == nil and reach(x, y, controller.HANDLE_PX) or nil
+		local edge = not hit and reach(x, y, controller.EDGE_PX) or nil
+		controller.move(S.ctl, p, grab, edge, hit)
+	end
+
 	local function onMouse(evt)
 		local Type = api.gui.mouse.Event.Type
 		local c = S.ctl
@@ -704,35 +926,58 @@ local function build()
 				return c.mode ~= "idle"
 			end
 			if evt.button ~= 0 then return false end
+			-- the same for a double that added a point: its own press holds
+			-- that point, not the corner whose reach it is in. Taken once
+			local own = c.drag and c.drag.px
+			if own and own.step then
+				local step = own.step
+				own.step = nil
+				if step == S.step and near(evt, own) then return true end
+			end
 			local p = world(evt.x, evt.y)
+			local hit, at
+			if c.mode == "edit" then
+				local _
+				hit, _, at = aimAt(evt.x, evt.y, readCamera())
+			end
 			-- left to the game unless controller.PASS_PRESS is false (controller.press);
 			-- off the terrain too, so false claims it as the build before did
-			if not p then
+			if not p and not hit then
 				-- a rectangle still held from a lost release goes with it
 				if c.mode == "draw" then controller.press(c, nil) end
 				return controller.PASS_PRESS == false and c.mode ~= "idle" and c.mode ~= "edit"
 			end
 			-- a press on a point keeps the camera from panning while dragging
-			return handled(controller.press(c, p, reach(evt.x, evt.y, controller.HANDLE_PX)))
+			local took = controller.press(c, p, reach(evt.x, evt.y, controller.HANDLE_PX), nil, hit)
+			if took and c.drag then
+				c.drag.px = { x = evt.x, y = evt.y, dx = at and at[1] - evt.x or 0, dy = at and at[2] - evt.y or 0 }
+			end
+			return handled(took)
 		elseif evt.type == Type.Moved then
-			local p = world(evt.x, evt.y)
-			if c.drag or controller.holding(c) then
-				if c.drag then
-					if p then controller.move(c, p) end
-					drawDrag()
-				else
-					controller.move(c, p, reach(evt.x, evt.y, controller.CLOSE_PX))
+			if c.drag then
+				local p = dragTo(evt.x, evt.y)
+				if p then controller.move(c, p) end
+				if rescaled(readCamera()) then
 					drawMarks()
+				elseif p then
+					drawDrag()
 				end
 				return true
 			end
+			local p = world(evt.x, evt.y)
+			if controller.holding(c) then
+				controller.move(c, p, reach(evt.x, evt.y, controller.CLOSE_PX))
+				drawMarks()
+				return true
+			end
+			local cam = c.mode == "edit" and readCamera() or nil
 			if c.mode == "draw" then
 				-- off the terrain too: the draft's area to the mouse goes
 				controller.move(c, p, reach(evt.x, evt.y, controller.CLOSE_PX))
+			elseif c.mode == "edit" then
+				hoverAt(evt.x, evt.y, p, cam)
 			elseif p then
-				local grab = c.mode == "edit" and reach(evt.x, evt.y, controller.HANDLE_PX) or nil
-				local edge = c.mode == "edit" and reach(evt.x, evt.y, controller.EDGE_PX) or nil
-				controller.move(c, p, grab, edge)
+				controller.move(c, p)
 			end
 			-- the window's text (size, refusal) follows the same signature
 			if markSig(c) ~= S.markSig then
@@ -741,6 +986,10 @@ local function build()
 			elseif c.mode == "draw" then
 				-- the area to the mouse moves on every Moved
 				drawMarks()
+			elseif rescaled(cam) then
+				drawMarks()
+			else
+				light(cam)
 			end
 			return false
 		elseif evt.type == Type.Released then
@@ -758,19 +1007,30 @@ local function build()
 				S.clickTaken = near(evt, press)
 				return S.clickTaken
 			end
-			local p = world(evt.x, evt.y)
+			local p
+			if c.drag then p = dragTo(evt.x, evt.y) else p = world(evt.x, evt.y) end
 			local took = false
 			if c.drag or controller.holding(c) then
+				-- a dragged point is not where it was lit: the next Moved lights
+				-- again. One only pressed is still under the mouse
+				local still = c.drag and c.drag.px and not c.drag.out
+				if c.drag then c.hover = nil end
 				-- a rectangle ends where it is released, however far it was dragged
-				took = handled(controller.click(c, p))
+				local used, ev = controller.click(c, p)
+				if still and c.mode == "edit" then
+					hoverAt(evt.x, evt.y, world(evt.x, evt.y), readCamera())
+				end
+				took = handled(used, ev)
 			elseif press and press.button == 0 and near(evt, press) then
 				-- the reaches let a click on the selected zone's point or edge keep it
 				-- in draw the reach closes a polygon on its first point
+				local hit
+				if c.mode == "edit" then hit = aimAt(evt.x, evt.y, readCamera()) end
 				local grab = (c.mode == "edit" and reach(evt.x, evt.y, controller.HANDLE_PX))
 					or (c.mode == "draw" and reach(evt.x, evt.y, controller.CLOSE_PX)) or nil
 				local edge = c.mode == "edit" and reach(evt.x, evt.y, controller.EDGE_PX) or nil
 				local drawing = hasPoly(c)
-				took = handled(controller.click(c, p, grab, edge))
+				took = handled(controller.click(c, p, grab, edge, hit))
 				if drawing and c.draft == nil then S.cornerAt = { x = evt.x, y = evt.y } end
 			end
 			-- the press went to the game (PASS_PRESS), so its Clicked may select a
@@ -786,14 +1046,32 @@ local function build()
 			-- Pressed + Clicked without Released, and that a double-click comes after its
 			-- first click's Released [guess, 【推測】; the order is not measured]
 			local p = world(evt.x, evt.y)
-			return handled(controller.right(c, p, reach(evt.x, evt.y, controller.HANDLE_PX), S.step))
+			local hit
+			if c.mode == "edit" then hit = aimAt(evt.x, evt.y, readCamera()) end
+			-- a delete wants the mark itself, not the reach a grab has. In a drag
+			-- nothing is lit: off the point's place a right-click calls the drag off
+			local far = hit and not onMark(hit, p)
+			if far and c.drag then far, hit = false, false end
+			local took, ev = controller.right(c, p, reach(evt.x, evt.y, controller.HANDLE_PX), S.step, hit, far)
+			if not far then c.hover = nil end
+			return handled(took, ev)
 		elseif evt.type == Type.DoubleClicked and evt.button == 0 then
 			local p = world(evt.x, evt.y)
 			local px = c.mode == "draw" and controller.CLOSE_PX or controller.EDGE_PX
 			-- S.press still open: the double came on its second press, before
 			-- that click's release, so no point of the double's own is drawn yet
 			local drawing = hasPoly(c)
-			local took = handled(controller.double(c, p, reach(evt.x, evt.y, px), S.press ~= nil))
+			local was = c.drag
+			local used, ev = controller.double(c, p, reach(evt.x, evt.y, px), S.press ~= nil)
+			if c.drag and c.drag ~= was then
+				-- the added point is held at the mouse
+				c.drag.px = { x = evt.x, y = evt.y, dx = 0, dy = 0 }
+				-- no press open: when its own is told after it, in this step,
+				-- that press keeps the point (see Pressed)
+				if not S.press then c.drag.px.step = S.step end
+				c.hover = nil
+			end
+			local took = handled(used, ev)
 			-- this double closed the polygon, or its first click did on the
 			-- first corner: its second click is spent. Any other double without
 			-- a draft (two quick clicks apart, a point just taken back) is a
@@ -1098,6 +1376,7 @@ local function build()
 			-- the GUI calls go through enqueueJoin, as the reads do: a timer's
 			-- callback runs on a worker, where api.gui calls were restricted
 			react.enqueueJoin(function()
+				S.water = readWater()
 				local ok, e = pcall(function()
 					refresh(true)
 					drawZones()
@@ -1117,6 +1396,7 @@ local function build()
 			-- keeps the game's refusal: no notice shows it elsewhere
 			controller.close(c)
 			clearMarks()
+			S.water, S.aim = nil, nil
 			drawZones()
 			-- closes the zone window (S.open is false)
 			syncZoneWindow()
@@ -1147,12 +1427,22 @@ local function build()
 		react.onStepTimer(function()
 			react.enqueueJoin(function()
 				local ok, changed = pcall(refresh, false)
-				if ok and changed then drawMarks(); redraw() end
+				if ok and changed then
+					-- the points may have new numbers: the lit one is read again
+					local h = c.hover
+					if c.mode == "edit" and h and h.kind == "point" and S.mouse then
+						local hit = aimAt(S.mouse[1], S.mouse[2], readCamera())
+						c.hover = hit and { kind = "point", id = c.selected, i = hit } or nil
+					end
+					drawMarks()
+					redraw()
+				end
 				-- the selected zone gone in the read: its window too
 				if ok then syncZoneWindow() end
 				-- a held button sends no Moved events at times: follow the mouse
 				if ok and (c.drag or controller.holding(c)) and S.mouse then
-					local p = world(S.mouse[1], S.mouse[2])
+					local p
+					if c.drag then p = dragTo(S.mouse[1], S.mouse[2]) else p = world(S.mouse[1], S.mouse[2]) end
 					if c.drag then
 						if p and controller.move(c, p) then drawDrag() end
 					elseif p and controller.move(c, p, reach(S.mouse[1], S.mouse[2], controller.CLOSE_PX)) then
@@ -1297,6 +1587,15 @@ local function build()
 			local n = 0
 			if S.open then for _ in pairs(S.selKeys) do n = n + 1 end end
 			return n
+		end,
+		-- what the mouse was last measured with: the water's height, the point
+		-- it takes and that point's pixel, the mouse's own pixel, and whether
+		-- the screen places could not be read (fallback: metres). As kept, no
+		-- camera call: the probe asks at any time
+		aim = function()
+			if not S.open then return nil end
+			local a = S.aim or {}
+			return { water = S.water, hover = a.hover, at = a.at, mouse = S.mouse, fallback = a.fallback }
 		end,
 		-- what the last drawMarks drew of the draft: its points, its area
 		-- and the line from one point to the mouse

@@ -35,6 +35,7 @@ bridge.env = {
 -- the window: { ctl, open(), close(), isOpen(), send(event) -> ok, refresh(),
 -- and optional: nameOf(town) -> name, T(key) -> text, waiting() -> count,
 -- drawn() -> keys on the map, layer() -> the layer bar's state,
+-- aim() -> what the mouse was last measured with,
 -- zoneWindow() -> the zone window's state, and the zone window's ways:
 -- zoneClose() (its ✕), zoneBack(both) (its Esc), zoneDelete() (its
 -- Remove) -> the event sent or nil, zoneStale(serial) (an older ✕) }
@@ -80,7 +81,7 @@ function bridge.view(u)
 	-- the keys drawn on the map and the layer bar's state (the layer
 	-- script's)
 	-- and the zone window
-	for _, k in ipairs({ "drawn", "dragging", "layer", "zoneWindow", "buttons", "draftMarks", "selectedDrawn" }) do
+	for _, k in ipairs({ "drawn", "dragging", "layer", "zoneWindow", "buttons", "draftMarks", "selectedDrawn", "aim" }) do
 		if type(u[k]) == "function" then
 			local ok, x = pcall(u[k])
 			if ok then v[k] = plain(x) end

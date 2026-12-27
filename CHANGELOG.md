@@ -7,6 +7,25 @@ All notable changes to Easy Zoning are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-27
+
+### Changed
+- The corners of a zone are easier to grab. The nearest corner lights up when
+  the mouse comes near it, and a press takes the lit one: the mouse no longer
+  has to be exactly on the square. The squares are larger, and after a zoom
+  they return to their size on the screen when you next move the mouse.
+- A corner no longer jumps to the mouse when you grab it, and a click on it
+  that hardly moves leaves it where it is.
+- A right-click deletes the lit corner anywhere on its square; beside the
+  square of a lit corner it does nothing.
+- New auto zones have fewer corners: none along a straight street, and in a
+  curve only as many as keep the border on the street.
+
+### Fixed
+- Over water the mouse was taken to be on the sea bed, so corners there could
+  not be grabbed where they are drawn, and zones were drawn beside the mouse.
+- While a corner is dragged, a square no longer stays where the corner was.
+
 ## [0.1.3] - 2026-12-24
 
 ### Added

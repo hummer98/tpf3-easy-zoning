@@ -659,13 +659,24 @@ local function drawBack(c)
 	c.why = nil
 end
 
+-- the number of the point the mouse is on: hit as measured on the screen
+-- (false: none), or without it the one within reach metres of q
+local function pointAt(pts, q, reach, hit)
+	if hit ~= nil then return hit and pts[hit] and hit or nil end
+	return q and reach and input.pick(pts, q, reach) or nil
+end
+
 -- A left press. In edit mode a press on a point starts a drag (claimed);
 -- every other press goes to the map unless PASS_PRESS is false. In draw
 -- a press on the terrain starts a rectangle (claimed: the drag is the
 -- rectangle's); a polygon's press is not taken (the camera can still drag).
 -- camera: the camera's angle (the probe's); left out, the reader's. Read
 -- once at the press: the rectangle does not turn while it is dragged.
-function controller.press(c, p, reach, camera)
+-- hit: the point under the mouse as the layer measured it on the screen,
+-- false when there is none; left out (the probe, or a camera that cannot be
+-- read), the point within reach metres of p. The same in move, click and
+-- right, so the point that lights is the one a press takes.
+function controller.press(c, p, reach, camera, hit)
 	if c.mode == "draw" and c.shape == "rect" then
 		local q = game.pointOf(p)
 		if q then
@@ -681,12 +692,12 @@ function controller.press(c, p, reach, camera)
 	if c.mode == "edit" then
 		local z = controller.zone(c, c.selected)
 		if not z then return false end
-		local q = game.pointOf(p)
-		if not q then return false end
 		local pts = input.points(zones.polysOf(z))
-		local i = input.pick(pts, q, reach)
+		local i = pointAt(pts, game.pointOf(p), reach, hit)
 		if not i then return false end
-		c.drag = { i = i, from = { pts[i][1], pts[i][2] }, p = q, rev = revOf(c) }
+		-- the point stays where it is till the mouse moves: a press beside
+		-- it must not pull it there
+		c.drag = { i = i, from = { pts[i][1], pts[i][2] }, p = { pts[i][1], pts[i][2] }, rev = revOf(c) }
 		return true
 	end
 	return c.mode ~= "idle" and controller.PASS_PRESS == false
@@ -694,7 +705,7 @@ end
 
 -- The mouse moved. A drag follows it (consumed); pick and size update the
 -- preview, edit and idle the hover; none of those is consumed.
-function controller.move(c, p, reach, edgeReach)
+function controller.move(c, p, reach, edgeReach, hit)
 	local q = game.pointOf(p)
 	if c.mode == "draw" then
 		-- the draft's area follows the mouse; off the terrain it has none
@@ -706,7 +717,13 @@ function controller.move(c, p, reach, edgeReach)
 		end
 		return false
 	end
-	if not q then return false end
+	if not q then
+		-- off the terrain a point can still be near on the screen
+		if c.mode == "edit" and not c.drag and hit ~= nil then
+			c.hover = hit and { kind = "point", id = c.selected, i = hit } or nil
+		end
+		return false
+	end
 	if c.drag then
 		c.drag.p = q
 		return true
@@ -717,7 +734,7 @@ function controller.move(c, p, reach, edgeReach)
 		sizeMove(c, q)
 	elseif c.mode == "edit" then
 		local polys = zones.polysOf(controller.zone(c, c.selected))
-		local i = reach and input.pick(input.points(polys), q, reach)
+		local i = pointAt(input.points(polys), q, reach, hit)
 		if i then
 			c.hover = { kind = "point", id = c.selected, i = i }
 		else
@@ -753,13 +770,24 @@ function controller.draft(c)
 	return input.movePoints(polys, d.i, d.p)
 end
 
+-- The point whose own mark is not drawn while its zone shows the drag's
+-- shape: the grabbed mark stands for it, and one left where the point was
+-- looked like a point still there (the user: 「ドラッグ時にドラッグ元の点だけ
+-- 残るのもなんとかなりませんか」). nil without a drag, and while an added point
+-- is not in the zone yet: d.i is another point's number till then.
+function controller.heldPoint(c)
+	local d = c.drag
+	if not d or (d.fresh and revOf(c) < (tonumber(d.rev) or 0)) then return nil end
+	return d.i
+end
+
 -- A left click (press and release in one place, or the release of a
 -- drag). reach and edgeReach (metres, optional) are the handle and edge
 -- reaches at the mouse; in draw reach is the reach of the polygon's first
 -- point (CLOSE_PX in metres). The release of a double that closed a
 -- polygon does not come here (layer: the press is spent). Returns
 -- consumed, event.
-function controller.click(c, p, reach, edgeReach)
+function controller.click(c, p, reach, edgeReach, hit)
 	local q = game.pointOf(p)
 	if c.mode == "draw" then
 		if c.shape == "rect" then return rectRelease(c, q) end
@@ -772,7 +800,8 @@ function controller.click(c, p, reach, edgeReach)
 		if d then
 			c.drag = nil
 			if q then d.p = q end
-			if d.p[1] == d.from[1] and d.p[2] == d.from[2] then return true end
+			-- d.out (the layer's): the mouse did drag it, and back again
+			if not d.out and d.p[1] == d.from[1] and d.p[2] == d.from[2] then return true end
 			-- with Snap off the game would refuse the same way: say it now
 			if not c.snap and not d.fresh then
 				local out, why = input.movePoints(zones.polysOf(controller.zone(c, c.selected)), d.i, d.p)
@@ -788,8 +817,8 @@ function controller.click(c, p, reach, edgeReach)
 		-- where the click below would leave the zone before the
 		-- DoubleClicked comes (Smart Zoning keeps it the same way, 1707)
 		local polys = q and zones.polysOf(controller.zone(c, c.selected)) or {}
-		if q and ((reach and input.pick(input.points(polys), q, reach))
-			or (edgeReach and input.pickEdge(polys, q, edgeReach))) then
+		if hit or (q and (pointAt(input.points(polys), q, reach, hit)
+			or (edgeReach and input.pickEdge(polys, q, edgeReach)))) then
 			return true
 		end
 		-- a click selects the zone under it again, or leaves edit off any
@@ -902,7 +931,10 @@ end
 -- or leaves edit off a point; draw takes one point back (the back of the
 -- same press, before or after it, takes none: H6b); pick and size go to
 -- idle.
-function controller.right(c, p, reach, now)
+-- far: a point is lit but the mouse is not on its mark. A delete
+-- wants the mark itself, and leaving the zone from beside a lit point would
+-- surprise as much: nothing happens.
+function controller.right(c, p, reach, now, hit, far)
 	if c.mode == "draw" then
 		if folded(c, now) then return true end
 		c.cancelAt = now
@@ -917,9 +949,10 @@ function controller.right(c, p, reach, now)
 	if c.mode ~= "edit" then return false end
 	local q = game.pointOf(p)
 	local polys = zones.polysOf(controller.zone(c, c.selected))
-	local i = q and input.pick(input.points(polys), q, reach)
+	local i = pointAt(input.points(polys), q, reach, hit)
 	-- the back of the same press must not undo what this did
 	c.cancelAt = now
+	if far then return true end
 	if not i then
 		controller.deselect(c)
 		return true
