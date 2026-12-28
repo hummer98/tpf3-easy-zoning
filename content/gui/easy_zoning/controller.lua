@@ -62,10 +62,16 @@ controller.HINT = {
 	edit = "EZ_HINT_EDIT",
 }
 
--- the hit reach on screen, as Smart Zoning's HANDLE_PX / EDGE_PX; the
--- layer script turns them into metres at the mouse (input.grabMetres)
+-- The hit reach on screen. The layer script measures the points and the
+-- edges on the screen; HANDLE_PX and, when the screen cannot be read,
+-- EDGE_PX are turned into metres at the mouse (input.grabMetres).
+-- EDGE_PX: Smart Zoning's 10 was too narrow to double-click on (the user,
+-- 2026-12-27); 24 is the points' own reach.
 controller.HANDLE_PX = 12
-controller.EDGE_PX = 10
+controller.EDGE_PX = 24
+-- A double-click up to here from an edge missed it by a little: it adds
+-- nothing, but the zone it was meant for stays selected (twice EDGE_PX)
+controller.MISS_PX = 48
 -- a preview build slower than this is logged
 controller.SLOW_MS = 50
 -- the read on each mouse move: just enough to find a junction in SNAP_M
@@ -318,6 +324,11 @@ function controller.remove(c, id)
 	if c.selected == id then controller.setMode(c, "idle") end
 	c.why = nil
 	return event(c, game.EVENTS.remove, { id = id })
+end
+
+-- the parcels of zone id, empty when it is gone
+function controller.polys(c, id)
+	return zones.polysOf(controller.zone(c, id))
 end
 
 -- the points of the zone being edited (input.points' places)
@@ -667,6 +678,13 @@ local function pointAt(pts, q, reach, hit)
 	return q and reach and input.pick(pts, q, reach) or nil
 end
 
+-- the edge of polys within reach metres of q, as the layer's screen
+-- measuring gives it, or nil
+local function edgeAt(polys, q, reach)
+	local a, b, _, x, y = input.pickEdge(polys, q, reach)
+	return a and { a = a, b = b, p = { x, y } } or nil
+end
+
 -- A left press. In edit mode a press on a point starts a drag (claimed);
 -- every other press goes to the map unless PASS_PRESS is false. In draw
 -- a press on the terrain starts a rectangle (claimed: the drag is the
@@ -677,6 +695,8 @@ end
 -- false when there is none; left out (the probe, or a camera that cannot be
 -- read), the point within reach metres of p. The same in move, click and
 -- right, so the point that lights is the one a press takes.
+-- edge, in move, click and double: the edge under the mouse the same way:
+-- { a, b, p = the nearest place on it, ... } | false | left out (metres).
 function controller.press(c, p, reach, camera, hit)
 	if c.mode == "draw" and c.shape == "rect" then
 		local q = game.pointOf(p)
@@ -706,7 +726,7 @@ end
 
 -- The mouse moved. A drag follows it (consumed); pick and size update the
 -- preview, edit and idle the hover; none of those is consumed.
-function controller.move(c, p, reach, edgeReach, hit)
+function controller.move(c, p, reach, edgeReach, hit, edge)
 	local q = game.pointOf(p)
 	if c.mode == "draw" then
 		-- the draft's area follows the mouse; off the terrain it has none
@@ -739,9 +759,11 @@ function controller.move(c, p, reach, edgeReach, hit)
 		if i then
 			c.hover = { kind = "point", id = c.selected, i = i }
 		else
-			local a = edgeReach and input.pickEdge(polys, q, edgeReach)
-			local z = not a and controller.zoneAt(c, q)
-			c.hover = (a and { kind = "edge", id = c.selected, i = a })
+			local e = edge
+			if e == nil and edgeReach then e = edgeAt(polys, q, edgeReach) end
+			local z = not e and controller.zoneAt(c, q)
+			c.hover = (e and { kind = "edge", id = c.selected, i = e.a, j = e.b, p = e.p, px = e.px,
+				d = e.d, by = e.by, scale = e.scale })
 				or (z and { kind = "zone", id = z.id }) or nil
 		end
 	elseif c.mode == "idle" then
@@ -787,7 +809,7 @@ end
 -- point (CLOSE_PX in metres). The release of a double that closed a
 -- polygon does not come here (layer: the press is spent). Returns
 -- consumed, event.
-function controller.click(c, p, reach, edgeReach, hit)
+function controller.click(c, p, reach, edgeReach, hit, edge)
 	local q = game.pointOf(p)
 	if c.mode == "draw" then
 		if c.shape == "rect" then return rectRelease(c, q) end
@@ -818,7 +840,7 @@ function controller.click(c, p, reach, edgeReach, hit)
 		-- DoubleClicked comes (Smart Zoning keeps it the same way, 1707)
 		local polys = q and zones.polysOf(controller.zone(c, c.selected)) or {}
 		if hit or (q and (pointAt(input.points(polys), q, reach, hit)
-			or (edgeReach and input.pickEdge(polys, q, edgeReach)))) then
+			or edge or (edge == nil and edgeReach and edgeAt(polys, q, edgeReach)))) then
 			return true
 		end
 		-- a click selects the zone under it again, or leaves edit off any
@@ -862,15 +884,20 @@ function controller.click(c, p, reach, edgeReach, hit)
 	return false
 end
 
--- A left double-click in edit mode: a point on the nearest edge, and the
--- new point stays grabbed so a held button drags it (Smart Zoning's
--- DoubleClicked). The drag's rev is the one the add makes. In draw it
+-- A left double-click in edit mode: a point on the nearest edge, at the
+-- place of the edge nearest to the mouse, where the layer shows its mark.
+-- Snap does not move it there: a street up to 35 m off would take it off
+-- both the edge and the mark. The new point stays grabbed so a held button
+-- drags it (Smart Zoning's DoubleClicked), and that drag does snap. The
+-- drag's rev is the one the add makes. On a point it adds nothing and
+-- leaves the point's own drag. reach is the edge's and grab the point's in
+-- metres (grab left out: reach). In draw it
 -- closes the polygon: a last point within reach of the one before is the
 -- double's own and goes (input.closeDraft), but only when the double's
 -- second click made it. early: the double came before its second click's
 -- release (layer: the press still open), so the last point is the first
 -- click's, a real corner. Fewer than three send nothing.
-function controller.double(c, p, reach, early)
+function controller.double(c, p, reach, early, hit, edge, grab)
 	if c.mode == "draw" then
 		local d = c.draft
 		if not (d and d.kind == "poly") then return true, nil end
@@ -885,24 +912,25 @@ function controller.double(c, p, reach, early)
 	if c.mode ~= "edit" then return false end
 	local q = game.pointOf(p)
 	local polys = zones.polysOf(controller.zone(c, c.selected))
+	if hit or (q and pointAt(input.points(polys), q, grab or reach, hit)) then return true end
 	if not q then return false end
-	local a, b = input.pickEdge(polys, q, reach)
-	if not a then return false end
+	local e = edge
+	if e == nil then e = edgeAt(polys, q, reach) end
+	if not e then return false end
 	c.drag = nil
-	if not c.snap then
-		local out, why = input.insertPoint(polys, a, b, q)
-		if not out then return refuse(c, why) end
-	end
+	local a, b, at = e.a, e.b, { e.p[1], e.p[2] }
+	-- the game would refuse the same way: say it now
+	local out, why = input.insertPoint(polys, a, b, at)
+	if not out then return refuse(c, why) end
 	-- the grabbed point's number is its place among the new polygons'
 	-- shared points, as zones.edit numbers them; it depends on the edge
-	-- alone, so it holds when the game snaps the point elsewhere (with two
-	-- parcels or more the edge's ends say nothing about it)
+	-- alone (with two parcels or more the edge's ends say nothing about it)
 	local i = input.insertedPlace(polys, a, b)
 	if not i then return false end
 	c.why = nil
 	local rev = revOf(c)
-	c.drag = { i = i, from = { q[1], q[2] }, p = q, rev = rev + 1, fresh = true, a = a, b = b }
-	return true, event(c, game.EVENTS.addPoint, { id = c.selected, i = a, j = b, p = q, snap = c.snap,
+	c.drag = { i = i, from = { at[1], at[2] }, p = at, rev = rev + 1, fresh = true, a = a, b = b }
+	return true, event(c, game.EVENTS.addPoint, { id = c.selected, i = a, j = b, p = at, snap = false,
 		rev = rev })
 end
 

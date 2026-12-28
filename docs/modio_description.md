@@ -35,7 +35,7 @@ I owe a lot to [Town Zoning](https://mod.io/g/transportfever3/m/town-zoning) and
 
 **Draw zones yourself:** pick Residential, Commercial, Industrial or No building, and a way to draw: "Drag" (a rectangle; the initial setting) or "Click points" (a polygon: click the corners in order, then the first corner again or double-click to close; right-click undoes the last corner; up to 64 corners).
 
-**Edit a zone:** click a zone to select it. Its window shows its type and a "Remove" button. Drag a point to move it, double-click an edge to add a point, right-click a point to delete it. Snapping to junctions and roads (35 m) can be turned on or off. Right-click, Esc or closing the window ends the selection. Zones smaller than 10 x 10 m and zones whose edges cross are refused.
+**Edit a zone:** click a zone to select it. Its window shows its type and a "Remove" button. Drag a point to move it, right-click a point to delete it. Near an edge, a mark shows where a double-click adds a point; the point goes on the edge. Snapping to junctions and roads (35 m), for a point you drag or a corner you click when drawing, can be turned on or off. Right-click, Esc or closing the window ends the selection. Zones smaller than 10 x 10 m and zones whose edges cross are refused.
 
 **What the zones do:**
 
@@ -93,7 +93,7 @@ License: MIT. Source code: https://github.com/hummer98/tpf3-easy-zoning
 
 **自分で描く：** 住宅・商業・工業・建設禁止のどれかと、描き方を選びます。「ドラッグで指定」（矩形。初期設定）か「ポイントで指定」（多角形。角を順にクリックし、最初の角をもう一度クリックするかダブルクリックで閉じます。右クリックで 1 つ戻ります。角は 64 個まで）。
 
-**区域の編集：** 区域をクリックすると選ばれ、区域のウィンドウに種類と「削除」のボタンが出ます。点のドラッグで移動、辺のダブルクリックで点の追加、点の右クリックで削除ができます。交差点・道路へのスナップ（35 m）は入・切できます。右クリック・Esc・ウィンドウを閉じると選択が外れます。10 m × 10 m より小さい区域と、辺が交差する区域は作れません。
+**区域の編集：** 区域をクリックすると選ばれ、区域のウィンドウに種類と「削除」のボタンが出ます。点のドラッグで移動、点の右クリックで削除ができます。辺の近くにマウスを置くと印が出て、ダブルクリックでその位置に点を追加できます（点は辺の上に付きます）。点を動かすときと、ポイントで描くときの、交差点・道路へのスナップ（35 m）は入・切できます。右クリック・Esc・ウィンドウを閉じると選択が外れます。10 m × 10 m より小さい区域と、辺が交差する区域は作れません。
 
 **区域の働き：**
 

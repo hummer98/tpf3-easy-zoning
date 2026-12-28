@@ -40,7 +40,10 @@ proto.OPS = {
 	-- window too), Remove, and a ✕ of a window opened before it, late;
 	-- taken only while the zone window is open
 	zoneClose = true, zoneBack = true, zoneDelete = true, zoneStaleClose = true,
+	-- a mouse event by its pixel, measured on the screen as the player's own is
+	mouse = true,
 }
+local MOUSE = { Moved = true, Pressed = true, Released = true, Clicked = true, DoubleClicked = true }
 
 local function point(p)
 	if type(p) ~= "table" then return nil end
@@ -108,6 +111,13 @@ function proto.check(op, args)
 		local serial = tonumber(args.serial)
 		if serial == nil then return nil, "zoneStaleClose needs serial" end
 		a.serial = serial
+	elseif op == "mouse" then
+		if not MOUSE[args.type] then return nil, "mouse needs type: Moved, Pressed, Released, Clicked or DoubleClicked" end
+		local at = point({ args.x, args.y })
+		if not at then return nil, "mouse needs x and y (screen pixels)" end
+		local button = args.button == nil and 0 or tonumber(args.button)
+		if button ~= 0 and button ~= 1 and button ~= 2 then return nil, "button is 0 (left), 1 or 2 (right)" end
+		a.type, a.x, a.y, a.button = args.type, at[1], at[2], button
 	elseif op == "drag" then
 		a.from, a.to = point(args.from), point(args.to)
 		if not a.from or not a.to then return nil, "drag needs from and to as [x, y]" end

@@ -1459,6 +1459,134 @@ test("input: grabMetres turns 24 px into metres; unreadable points give 20 m", f
 	eq(input.grabMetres({}, {}), input.GRAB_FALLBACK_M)
 end)
 
+-- a camera over a ground of any shape, as input.edgePlan's view: eye and
+-- the place it looks at, a window of W x H, the focal length in pixels
+local function edgeView(eye, center, height, W, H, F)
+	local function norm(v)
+		local l = math.sqrt(v[1] ^ 2 + v[2] ^ 2 + v[3] ^ 2)
+		return { v[1] / l, v[2] / l, v[3] / l }
+	end
+	local function dot(u, v) return u[1] * v[1] + u[2] * v[2] + u[3] * v[3] end
+	local look = norm({ center[1] - eye[1], center[2] - eye[2], center[3] - eye[3] })
+	local right = norm({ look[2], -look[1], 0 })
+	local up = { right[2] * look[3] - right[3] * look[2], right[3] * look[1] - right[1] * look[3],
+		right[1] * look[2] - right[2] * look[1] }
+	local reads = 0
+	local view = { w = W, h = H }
+	function view.ground(x, y) reads = reads + 1; return { x, y, height(x, y) } end
+	function view.depth(p) return dot({ p[1] - eye[1], p[2] - eye[2], p[3] - eye[3] }, look) end
+	-- mirrored behind the camera, as the game may give it
+	function view.pixel(p)
+		local v = { p[1] - eye[1], p[2] - eye[2], p[3] - eye[3] }
+		local w = dot(v, look)
+		return { math.floor(W / 2 + F * dot(v, right) / w + 0.5), math.floor(H / 2 - F * dot(v, up) / w + 0.5) }
+	end
+	return view, function() return reads end
+end
+
+-- the least distance from (x, y) to the edge p1-p2 as drawn, by brute force
+local function drawnDist(view, p1, p2, x, y)
+	local best = math.huge
+	for i = 0, 40000 do
+		local t = i / 40000
+		local g = view.ground(p1[1] + t * (p2[1] - p1[1]), p1[2] + t * (p2[2] - p1[2]))
+		if view.depth(g) >= 1 then
+			local q = view.pixel(g)
+			if q[1] >= 0 and q[2] >= 0 and q[1] <= view.w and q[2] <= view.h then
+				best = math.min(best, math.sqrt((q[1] - x) ^ 2 + (q[2] - y) ^ 2))
+			end
+		end
+	end
+	return best
+end
+
+test("input: pickEdge gives the nearest place on the edge", function()
+	local a, b, d, x, y = input.pickEdge({ { { 0, 0 }, { 100, 0 }, { 100, 60 }, { 0, 60 } } }, { 40, -5 }, 10)
+	eq(a, 1); eq(b, 2); eq(d, 5); eq(x, 40); eq(y, 0)
+end)
+
+test("input: edges gives a shared edge once", function()
+	local two = { { { 0, 0 }, { 50, 0 }, { 50, 60 }, { 0, 60 } }, { { 50, 0 }, { 100, 0 }, { 100, 60 }, { 50, 60 } } }
+	eq(#input.edges(two), 7)
+	eq(#input.edges({}), 0)
+end)
+
+test("input: pickEdgePx measures the edge as drawn, over hills and zoomed in", function()
+	local function hills(x, y) return 20 * math.sin(x / 45) + 12 * math.cos(y / 30) end
+	local zone = { { { -900, 0 }, { 900, 0 }, { 900, 500 }, { -900, 500 } } }
+	local cams = {
+		{ "far", { 0, -1500, 1500 }, { 0, 200, 0 } },
+		{ "near", { 200, -60, 90 }, { 210, 5, 0 } },
+		{ "along", { -1000, -15, 60 }, { -600, 10, 0 } },
+	}
+	for _, c in ipairs(cams) do
+		local view = edgeView(c[2], c[3], hills, 2560, 1440, 2200)
+		local plan = input.edgePlan(zone, view)
+		local shown = 0
+		for i = 0, 300 do
+			local x = -900 + 6 * i
+			local g = view.ground(x, 0)
+			local q = view.depth(g) >= 1 and view.pixel(g)
+			if q and q[1] > 40 and q[2] > 40 and q[1] < 2520 and q[2] < 1400 then
+				shown = shown + 1
+				local hit = input.pickEdgePx(plan, q[1], q[2], 24, view)
+				if not hit then error(c[1] .. ": no hit on the line at x = " .. x) end
+				if hit.d > 4 then error(c[1] .. ": the place is " .. hit.d .. " px off at x = " .. x) end
+			end
+		end
+		truthy(shown > 5, c[1] .. ": places in the window: " .. shown)
+	end
+end)
+
+test("input: pickEdgePx's limit is the drawn distance, both limits", function()
+	local function hills(x) return 15 * math.sin(x / 40) end
+	local view = edgeView({ 0, -300, 300 }, { 0, 20, 0 }, hills, 2560, 1440, 2200)
+	local p1, p2 = { -400, 0 }, { 400, 0 }
+	local plan = input.edgePlan({ { p1, p2, { 400, 3000 }, { -400, 3000 } } }, view)
+	for i = 1, 24 do
+		local at = view.pixel(view.ground(-80 + 7 * i, 0))
+		local x, y = at[1] + 3 * (i % 5), at[2] + 14 + i * 2
+		local true_ = drawnDist(view, p1, p2, x, y)
+		for _, limit in ipairs({ 24, 48 }) do
+			local hit = input.pickEdgePx(plan, x, y, limit, view)
+			if true_ < limit - 1 then
+				truthy(hit, "hit at " .. true_ .. " of " .. limit)
+				truthy(math.abs(hit.d - true_) < 1.5, "distance " .. tostring(hit.d) .. " for " .. true_)
+			elseif true_ > limit + 1 then eq(hit, false, "no hit at " .. true_ .. " of " .. limit) end
+		end
+	end
+end)
+
+test("input: an edge behind the camera is never hit, a cut one where it shows", function()
+	local flat = function() return 0 end
+	-- the camera stands over the edge: a part lies behind it
+	local view = edgeView({ 0, 0, 40 }, { 60, 5, 0 }, flat, 2560, 1440, 2200)
+	local plan = input.edgePlan({ { { -500, 0 }, { 500, 0 }, { 500, 400 }, { -500, 400 } } }, view)
+	for _, line in ipairs(plan) do
+		for _, s in ipairs(line.list) do truthy(view.depth(view.ground(s.x, s.y)) >= 1, "before the camera") end
+	end
+	local on = view.pixel({ 60, 0, 0 })
+	truthy(input.pickEdgePx(plan, on[1], on[2], 24, view), "the part that shows")
+	-- all behind
+	eq(#input.edgePlan({ { { -500, -50 }, { -400, -50 }, { -400, 50 }, { -500, 50 } } }, view), 0)
+end)
+
+test("input: the kept plan leaves few heights to read for a Moved", function()
+	local zone = {}
+	for i = 0, 23 do zone[#zone + 1] = { 400 * math.cos(i * math.pi / 12), 400 * math.sin(i * math.pi / 12) } end
+	local view, reads = edgeView({ 0, -900, 900 }, { 0, 0, 0 }, function(x) return 8 * math.sin(x / 50) end, 2560, 1440, 2200)
+	local plan = input.edgePlan({ zone }, view)
+	truthy(reads() <= 24 * 16 * 2, "the plan's reads: " .. reads())
+	local was = reads()
+	eq(input.pickEdgePx(plan, 1280, 720, 24, view), false)
+	eq(reads() - was, 0, "nothing near: nothing read")
+	local mid = { (zone[1][1] + zone[2][1]) / 2, (zone[1][2] + zone[2][2]) / 2 }
+	local q = view.pixel(view.ground(mid[1], mid[2]))
+	was = reads()
+	truthy(input.pickEdgePx(plan, q[1], q[2], 24, view))
+	truthy(reads() - was <= 200, "on the line: " .. (reads() - was))
+end)
+
 test("input: pickPx takes the nearest point within 36 px, less where the points stand close", function()
 	eq(input.pickPx({ { 0, 0 } }, 36, 0), 1, "a lone point")
 	eq(input.pickPx({ { 0, 0 } }, 0, 37), nil)
@@ -6182,25 +6310,51 @@ test("controller: a double-click on a later parcel grabs the new point by its sh
 	end
 end)
 
-test("controller: a snapped double-click on a later parcel grabs the point the game snaps (review)", function()
-	-- with Snap on the game moves the point, but its number comes from the
-	-- edge alone: the held button drags the snapped point
+test("controller: with Snap on a double-click still adds on the edge, and grabs that point", function()
+	-- a point that went to a road near the edge was not where the mark said:
+	-- the add is on the edge whatever Snap says; only a drag snaps
 	local z = { id = 7, kind = "auto", rev = 0, parcels = {
 		{ poly = square(0, 0, 100), use = "R" }, { poly = square(100, 0, 100), use = "C" } } }
 	local c = ctl.new()
 	ctl.setZones(c, { z })
 	ctl.setSnap(c, true)
 	ctl.select(c, 7)
-	for _, at in ipairs({ { 200, 50 }, { 150, 100 }, { 50, 0 }, { 0, 50 }, { 100, 50 } }) do
+	-- { where the mouse is, where on the edge the point goes }
+	for _, m in ipairs({ { { 203, 50 }, { 200, 50 } }, { { 150, 104 }, { 150, 100 } }, { { 50, -2 }, { 50, 0 } },
+		{ { -3, 50 }, { 0, 50 } }, { { 102, 50 }, { 100, 50 } } }) do
 		c.drag = nil
-		local used, ev = ctl.double(c, at, 5)
-		eq(used, true); eq(ev.param.snap, true)
-		-- where the game might snap it: 3 m along the edge
-		local snapped = { at[1] + (at[2] % 100 == 0 and 3 or 0), at[2] + (at[2] % 100 == 0 and 0 or 3) }
-		local out = assert(input.insertPoint(zones.polysOf(z), ev.param.i, ev.param.j, snapped))
+		local at = m[2]
+		local used, ev = ctl.double(c, m[1], 5)
+		eq(used, true); eq(ev.param.snap, false)
+		eq(ev.param.p[1], at[1]); eq(ev.param.p[2], at[2])
+		local out = assert(input.insertPoint(zones.polysOf(z), ev.param.i, ev.param.j, ev.param.p))
 		local pt = input.points(out)[c.drag.i]
-		eq(pt[1], snapped[1], "grabbed x at " .. at[1] .. "," .. at[2]); eq(pt[2], snapped[2])
+		eq(pt[1], at[1], "grabbed x at " .. at[1] .. "," .. at[2]); eq(pt[2], at[2])
 	end
+end)
+
+test("controller: the edge the layer measured on the screen is the one used, false is none, a point comes first", function()
+	local c, s, w, nId = ctlWithZones()
+	ctl.setSnap(c, false)
+	ctl.select(c, nId)
+	local e = { a = 1, b = 2, p = { 1040, 1000 }, px = { 7, 8 }, d = 3, by = "screen" }
+	-- the mouse is 30 m off in metres; the screen says it is on the edge
+	ctl.move(c, { 1040, 970 }, false, nil, false, e)
+	eq(c.hover.kind, "edge"); eq(c.hover.id, nId); eq(c.hover.p[1], 1040); eq(c.hover.px[1], 7)
+	-- measured, and no edge there: metres do not step in
+	ctl.move(c, { 1050, 1001 }, false, nil, false, false)
+	truthy(not c.hover or c.hover.kind ~= "edge", "no edge although 1 m away")
+	eq(ctl.double(c, { 1050, 1001 }, 20, nil, false, false), false)
+	eq(c.drag, nil)
+	-- a point under the mouse: nothing is added, the press's drag stays
+	ctl.press(c, { 1000, 1000 }, 20)
+	local was = c.drag
+	truthy(was, "the point is grabbed")
+	local used, ev = ctl.double(c, { 1001, 1000 }, 20, nil, 1, e)
+	eq(used, true); eq(ev, nil); eq(c.drag, was)
+	c.drag = nil
+	used, ev = ctl.double(c, { 1040, 970 }, 20, nil, false, e)
+	eq(used, true); eq(ev.name, E.addPoint); eq(ev.param.p[1], 1040); eq(ev.param.p[2], 1000)
 end)
 
 test("controller: an edit made on an old view of the zone is refused as stale", function()

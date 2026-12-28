@@ -7,6 +7,19 @@ All notable changes to Easy Zoning are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+### Changed
+- Adding a point with a double-click on an edge is easier. An edge is taken
+  within the same distance on the screen (24 pixels) at any zoom and camera
+  angle, and a mark shows where the point will be added.
+- The added point goes on the edge, also with Snap on. Drag it to snap it to
+  a junction or a road.
+- A double-click a little off the edge no longer loses the selected zone.
+- A click within 24 pixels of the selected zone's edge keeps that zone
+  selected. To select the zone beside it, click farther in, or first
+  right-click away from its points.
+
 ## [0.2.0] - 2026-12-27
 
 ### Changed

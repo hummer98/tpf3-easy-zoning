@@ -429,14 +429,15 @@ function input.nextPlace(polys, i)
 end
 
 -- The edge of a zone nearest to p within reach metres: the places a, b
--- at its ends and the distance, or nil (the GUI's double-click; the GUI
--- measures in metres from input.grabMetres like the points).
+-- at its ends, the distance and the nearest place on it (x, y), or nil.
+-- The GUI measures so only where the screen cannot be read
+-- (input.pickEdgePx is its own way).
 function input.pickEdge(polys, p, reach)
 	local x, y = point(p)
 	if not x or checkAll(polys) or not geom.finite(reach) or reach <= 0 then return nil end
 	local pts = input.points(polys)
 	local at = placeMap(pts)
-	local bestA, bestB, bestD
+	local bestA, bestB, bestD, bestX, bestY
 	for k = 1, #polys do
 		local poly = polys[k]
 		for j = 1, #poly do
@@ -445,13 +446,14 @@ function input.pickEdge(polys, p, reach)
 			local len2 = dx * dx + dy * dy
 			local t = 0
 			if len2 > 0 then t = math.max(0, math.min(1, ((x - poly[j][1]) * dx + (y - poly[j][2]) * dy) / len2)) end
-			local d = math.sqrt((poly[j][1] + t * dx - x) ^ 2 + (poly[j][2] + t * dy - y) ^ 2)
+			local qx, qy = poly[j][1] + t * dx, poly[j][2] + t * dy
+			local d = math.sqrt((qx - x) ^ 2 + (qy - y) ^ 2)
 			if d <= reach and (not bestD or d < bestD) then
-				bestA, bestB, bestD = at[k][j], at[k][j2], d
+				bestA, bestB, bestD, bestX, bestY = at[k][j], at[k][j2], d, qx, qy
 			end
 		end
 	end
-	return bestA, bestB, bestD
+	return bestA, bestB, bestD, bestX, bestY
 end
 
 -- Adds p on the edge between places a and b in every polygon that has
@@ -578,6 +580,241 @@ local function onSegment(x, y, a, b)
 	end
 	local qx, qy = a[1] + t * dx, a[2] + t * dy
 	return qx, qy, math.sqrt((qx - x) ^ 2 + (qy - y) ^ 2)
+end
+
+------------------------------------------------------------------------
+-- the edges on the screen
+--
+-- view is how the caller sees the map: ground(x, y) = the place with the
+-- height it is drawn at, depth(place) = how far in front of the camera,
+-- pixel(place) = its pixel or nil, w and h = the window's size (nil when
+-- not known). An edge follows the ground, so its line on the screen bends
+-- with it: it is measured in two steps, a rough one kept while the camera
+-- stands (edgePlan) and a fine one near the mouse (pickEdgePx).
+------------------------------------------------------------------------
+
+input.EDGE_STATIONS = 16   -- the places an edge is measured at, at most
+input.EDGE_BUMP = 0.5      -- the height the ground may rise between two of them, per metre between
+input.EDGE_SPARE_PX = 2    -- world2Screen gives whole pixels
+local NEAR_M = 1           -- nearer the camera than this a pixel means nothing
+
+-- the edges of a zone, one shared by two parcels once: { a, b, p1, p2 },
+-- a and b the place numbers (input.points)
+function input.edges(polys)
+	if checkAll(polys) then return {} end
+	local at = placeMap(input.points(polys))
+	local out, seen = {}, {}
+	for k, poly in ipairs(polys) do
+		for j = 1, #poly do
+			local j2 = j % #poly + 1
+			local a, b = at[k][j], at[k][j2]
+			local key = math.min(a, b) .. "|" .. math.max(a, b)
+			if a ~= b and not seen[key] then
+				seen[key] = true
+				out[#out + 1] = { a = a, b = b, p1 = poly[j], p2 = poly[j2] }
+			end
+		end
+	end
+	return out
+end
+
+-- the part of a convex polygon where f >= 0; its corners are lists of
+-- numbers that change evenly along a side
+local function clip(poly, f)
+	local out = {}
+	for i = 1, #poly do
+		local u, v = poly[i], poly[i % #poly + 1]
+		local fu, fv = f(u), f(v)
+		if fu >= 0 then out[#out + 1] = u end
+		if (fu >= 0) ~= (fv >= 0) then
+			local s, q = fu / (fu - fv), {}
+			for n = 1, #u do q[n] = u[n] + s * (v[n] - u[n]) end
+			out[#out + 1] = q
+		end
+	end
+	return out
+end
+
+-- the place at t (0..1) along an edge; the ends exactly, so a point added
+-- there is told to be on the zone's own
+local function along(e, t)
+	if t <= 0 then return e.p1[1], e.p1[2] elseif t >= 1 then return e.p2[1], e.p2[2] end
+	return e.p1[1] + t * (e.p2[1] - e.p1[1]), e.p1[2] + t * (e.p2[2] - e.p1[2])
+end
+
+-- The part t0..t1 of an edge the window can show while its ground lies
+-- between zlo and zhi, nil when none. The upright strip between the two
+-- heights is cut at the camera and at the window's sides before anything
+-- is divided by the depth, so a place behind the camera never counts.
+local function lineSpan(e, view, zlo, zhi, t0, t1)
+	local strip = {}
+	for i, c in ipairs({ { t0, zlo }, { t1, zlo }, { t1, zhi }, { t0, zhi } }) do
+		local x, y = along(e, c[1])
+		strip[i] = { c[1], x, y, c[2], view.depth({ x, y, c[2] }) }
+	end
+	strip = clip(strip, function(v) return v[5] - NEAR_M end)
+	if view.w and view.h then
+		local flat = {}
+		for _, v in ipairs(strip) do
+			local q = view.pixel({ v[2], v[3], v[4] })
+			-- no pixel for a corner: the strip stays as it is
+			if not q then flat = nil; break end
+			flat[#flat + 1] = { v[1], q[1] * v[5], q[2] * v[5], v[5] }
+		end
+		if flat then
+			strip = clip(flat, function(v) return v[2] end)
+			strip = clip(strip, function(v) return v[3] end)
+			strip = clip(strip, function(v) return view.w * v[4] - v[2] end)
+			strip = clip(strip, function(v) return view.h * v[4] - v[3] end)
+		end
+	end
+	local lo, hi
+	for _, v in ipairs(strip) do
+		lo = math.min(lo or v[1], v[1])
+		hi = math.max(hi or v[1], v[1])
+	end
+	if not lo or hi <= lo then return nil end
+	return lo, hi
+end
+
+-- a place on the edge as the screen shows it: { t, x, y, z, px }, px nil
+-- when it is behind the camera or has no pixel
+local function station(e, t, view)
+	local x, y = along(e, t)
+	local g = view.ground(x, y)
+	local s = { t = t, x = x, y = y, z = g and g[3] }
+	if g and geom.finite(g[3]) and view.depth(g) >= NEAR_M then s.px = view.pixel(g) or nil end
+	return s
+end
+
+-- The rough step: every edge at up to EDGE_STATIONS places of the part
+-- the window shows. Good while the camera, the zone and the water stay.
+function input.edgePlan(polys, view)
+	local plan = {}
+	local n = input.EDGE_STATIONS
+	for _, e in ipairs(input.edges(polys)) do
+		local len = math.sqrt((e.p2[1] - e.p1[1]) ^ 2 + (e.p2[2] - e.p1[2]) ^ 2)
+		local t0, t1, list, gap = 0, 1, nil, nil
+		-- the heights of the whole edge say which part shows; on that part
+		-- the places lie closer and say it better (a long edge zoomed in)
+		for _ = 1, 3 do
+			gap = len * (t1 - t0) / (n - 1)
+			list = {}
+			local zlo, zhi
+			for i = 0, n - 1 do
+				local s = station(e, i == n - 1 and t1 or t0 + (t1 - t0) * i / (n - 1), view)
+				list[#list + 1] = s
+				if geom.finite(s.z) then
+					zlo, zhi = math.min(zlo or s.z, s.z), math.max(zhi or s.z, s.z)
+				end
+			end
+			if not zlo then list = nil; break end
+			local spare = gap * input.EDGE_BUMP + 1
+			local a, b = lineSpan(e, view, zlo - spare, zhi + spare, t0, t1)
+			if not a then list = nil; break end
+			-- not much narrower: these places do
+			if b - a > 0.8 * (t1 - t0) then break end
+			t0, t1 = a, b
+			list.stale = true
+		end
+		if list and list.stale then
+			gap = len * (t1 - t0) / (n - 1)
+			list = {}
+			for i = 0, n - 1 do
+				list[i + 1] = station(e, i == n - 1 and t1 or t0 + (t1 - t0) * i / (n - 1), view)
+			end
+		end
+		if list then
+			for _, s in ipairs(list) do
+				if s.px then
+					-- how far the line may be from the straight one between two
+					-- places: the pixels a rise of the ground makes here
+					local up = { s.x, s.y, s.z + gap * input.EDGE_BUMP }
+					local q = view.depth(up) >= NEAR_M and view.pixel(up) or nil
+					s.slack = q and math.sqrt((q[1] - s.px[1]) ^ 2 + (q[2] - s.px[2]) ^ 2) + input.EDGE_SPARE_PX
+						or math.huge
+				end
+			end
+			plan[#plan + 1] = { edge = e, list = list }
+		end
+	end
+	return plan
+end
+
+-- the piece of a list of stations nearest to (x, y): its number, the
+-- share along it and the distance; nil without two pixels in a row
+local function nearestPiece(list, x, y)
+	local at, share, best
+	for i = 1, #list - 1 do
+		local u, v = list[i].px, list[i + 1].px
+		if u and v then
+			local qx, qy, d = onSegment(x, y, u, v)
+			if not best or d < best then
+				local dx, dy = v[1] - u[1], v[2] - u[2]
+				local l2 = dx * dx + dy * dy
+				at, best = i, d
+				share = l2 > 0 and math.max(0, math.min(1, ((qx - u[1]) * dx + (qy - u[2]) * dy) / l2)) or 0
+			end
+		end
+	end
+	return at, share, best
+end
+
+-- the place of the edge between t0 and t1 nearest to (x, y) on the
+-- screen, by reading the ground closer and closer
+local function finePlace(e, t0, t1, n, x, y, view)
+	for turn = 1, 4 do
+		local list = {}
+		for i = 0, n do list[i + 1] = station(e, i == n and t1 or t0 + (t1 - t0) * i / n, view) end
+		local i, share = nearestPiece(list, x, y)
+		if not i then return nil end
+		local u, v = list[i], list[i + 1]
+		local l = math.sqrt((v.px[1] - u.px[1]) ^ 2 + (v.px[2] - u.px[2]) ^ 2)
+		-- short enough to be straight; the first turn alone may have
+		-- stepped over a bend
+		if turn == 4 or (turn > 1 and l <= 8) then
+			local s = station(e, share >= 1 and v.t or u.t + share * (v.t - u.t), view)
+			if not s.px then return nil end
+			return s, math.sqrt((s.px[1] - x) ^ 2 + (s.px[2] - y) ^ 2)
+		end
+		t0, t1, n = u.t, v.t, 8
+	end
+end
+
+-- The fine step: the edge of the plan within limit pixels of the mouse at
+-- (x, y): { a, b, p = the nearest place on the edge, px = its pixel, d },
+-- or false.
+function input.pickEdgePx(plan, x, y, limit, view)
+	local near = {}
+	for _, line in ipairs(plan) do
+		for i = 1, #line.list - 1 do
+			local u, v = line.list[i], line.list[i + 1]
+			if u.px and v.px then
+				local _, _, d = onSegment(x, y, u.px, v.px)
+				local least = d - math.max(u.slack, v.slack)
+				if least <= limit then
+					local l = math.sqrt((v.px[1] - u.px[1]) ^ 2 + (v.px[2] - u.px[2]) ^ 2)
+					near[#near + 1] = { edge = line.edge, t0 = u.t, t1 = v.t, least = least, d = d, n = #near,
+						steps = math.max(8, math.min(32, math.ceil(l / 8))) }
+				end
+			end
+		end
+	end
+	-- the likeliest first, so the rest is often left unread
+	table.sort(near, function(u, v)
+		if u.d ~= v.d then return u.d < v.d end
+		return u.n < v.n
+	end)
+	local best = false
+	for _, c in ipairs(near) do
+		if not best or c.least < best.d then
+			local s, d = finePlace(c.edge, c.t0, c.t1, c.steps, x, y, view)
+			if s and d <= limit and (not best or d < best.d) then
+				best = { a = c.edge.a, b = c.edge.b, p = { s.x, s.y }, px = s.px, d = d }
+			end
+		end
+	end
+	return best
 end
 
 -- Where a released point goes with Snap on (the user, 2026-12-18:

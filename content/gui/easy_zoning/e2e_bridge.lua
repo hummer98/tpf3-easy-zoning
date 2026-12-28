@@ -38,7 +38,8 @@ bridge.env = {
 -- aim() -> what the mouse was last measured with,
 -- zoneWindow() -> the zone window's state, and the zone window's ways:
 -- zoneClose() (its ✕), zoneBack(both) (its Esc), zoneDelete() (its
--- Remove) -> the event sent or nil, zoneStale(serial) (an older ✕) }
+-- Remove) -> the event sent or nil, zoneStale(serial) (an older ✕),
+-- mouse(type, x, y, button) -> what the window's own mouse handler returned }
 local ui = nil
 -- the last state written (game.encode), so an unchanged window writes nothing
 local lastWritten = nil
@@ -224,6 +225,9 @@ function bridge.apply(u, op, a)
 		deleted = u.zoneDelete()
 	elseif op == "zoneStaleClose" then
 		u.zoneStale(a.serial)
+	elseif op == "mouse" then
+		-- by its pixel, through the handler: it sends its own event
+		consumed = u.mouse(a.type, a.x, a.y, a.button)
 	end
 	local res = { op = op, consumed = consumed == true, already = already }
 	if ev then

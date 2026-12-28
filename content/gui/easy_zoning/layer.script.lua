@@ -94,6 +94,11 @@ local function build()
 	local EDIT_KEY = game.DRAW_PREFIX .. "edit"
 	-- seconds between two reads of the game script's state
 	local READ_EVERY = 0.25
+	-- the edge's mark is drawn again when it moved this many pixels
+	local EDGE_STEP_PX = 2
+	-- steps after the zone window opened in which an onClose of the one
+	-- before is taken for a late one (about half a second)
+	local CLOSE_STEPS = 30
 
 	local H = builtin.type.Orientation.Horizontal
 	local V = builtin.type.Orientation.Vertical
@@ -104,7 +109,7 @@ local function build()
 		open = false,
 		revision = nil,  -- the game script's revision last read
 		seqN = 0,
-		press = nil,     -- { x, y, button, spent } of the last press; spent: a double's own that closed a polygon
+		press = nil,     -- { x, y, button, spent } of the last press; spent: a double's own that closed a polygon or missed an edge
 		doubleAt = nil,  -- { x, y, step } of such a double when it came with no press open
 		cornerAt = nil,  -- { x, y } of the last left click when it closed a polygon on its first corner
 		clickTaken = false, -- the last left release was the tool's click: take its Clicked
@@ -115,6 +120,12 @@ local function build()
 		markH = nil,     -- the half size of the point marks last drawn
 		spots = {},      -- the points as last drawn: { x, y, z, depth, half }, depth nil when it was not read, half the side drawn
 		lit = nil,       -- the number of the point drawn lit
+		edge = nil,      -- the place on the edge last marked: { p, ok }, ok false when no point can be added there (not drawn)
+		plans = {},      -- by zone id: the edges as measured on the screen, and what they were measured with (E.plan)
+		-- the zone being edited that the last click left, for that click's own
+		-- double: { id, mode, selected (as the click left them), armed (the
+		-- next press came) }
+		lost = nil,
 		water = nil,     -- the height of the water, read when the window opens
 		waterErr = false, -- a water that could not be read was logged
 		aim = nil,       -- how the mouse was last measured against the points (the probe's aim)
@@ -142,8 +153,12 @@ local function build()
 		-- ui.zoneStaleClose names a window by it), what it was opened for (sig: nothing is done
 		-- while that stays), its params, the last error and the one logged
 		zw = { open = false, zone = nil, type = nil, cls = nil, serial = 0, sig = nil, params = nil,
-			err = nil, logged = nil, deleted = nil },
+			err = nil, logged = nil, deleted = nil,
+			-- how often it was opened (not switched to another zone), and the step of the last time
+			gen = 0, openedAt = nil },
 	}
+	-- the edges under the mouse, one table for the same reason
+	local E = {}
 
 	local function T(key)
 		if type(_) == "function" then return _(key) end
@@ -507,15 +522,15 @@ local function build()
 		return nil
 	end
 
-	-- The point of the zone being edited the mouse at x, y takes, measured
+	-- The point of pts the mouse at x, y takes, measured
 	-- on the screen: as far up and down as sideways, whatever the camera's
 	-- tilt (a reach in metres shrinks to a few pixels up and down). Returns its
 	-- number or false, its distance and its pixel; nil when the screen places
 	-- cannot be read: the caller measures in metres then, as before.
-	local function aimAt(x, y, cam)
+	local function aimPts(pts, x, y, cam)
 		local out, hit, d, at = {}, nil, nil, nil
 		local ok = cam ~= nil and pcall(function()
-			for i, p in ipairs(controller.points(S.ctl)) do
+			for i, p in ipairs(pts) do
 				local g = grounded(p)
 				local q = false
 				-- a place behind the camera comes out mirrored on the screen
@@ -528,6 +543,12 @@ local function build()
 			at = hit and out[hit] or nil
 		end)
 		if not ok then hit, d, at = nil, nil, nil end
+		return hit, d, at
+	end
+
+	-- the same for the zone being edited, kept for the probe's aim
+	local function aimAt(x, y, cam)
+		local hit, d, at = aimPts(controller.points(S.ctl), x, y, cam)
 		S.aim = { hover = hit or nil, at = at, fallback = hit == nil }
 		return hit, d, at
 	end
@@ -538,6 +559,65 @@ local function build()
 		return input.grabMetres(world(x, y), world(x + (px or controller.HANDLE_PX), y))
 	end
 
+	-- the camera and the map as input.edgePlan and input.pickEdgePx ask them
+	function E.view(cam)
+		return {
+			ground = function(x, y) return grounded({ x, y }) end,
+			depth = function(g) return depthOf(cam, g) end,
+			pixel = pixel, w = cam.w, h = cam.h,
+		}
+	end
+
+	-- The rough step for zone id, kept while the camera, the zone and the
+	-- water stay: a Moved then reads the ground near the mouse only
+	function E.plan(cam, view, id, polys)
+		local key = { cam.x, cam.y, cam.z, cam.dx, cam.dy, cam.dz, cam.w or 0, cam.h or 0,
+			controller.zone(S.ctl, id), S.revision or 0, S.water or false }
+		local old = S.plans[id]
+		if old then
+			local same = true
+			for i = 1, #key do same = same and old.key[i] == key[i] end
+			if same then return old.plan end
+		end
+		local plan = input.edgePlan(polys, view)
+		S.plans[id] = { key = key, plan = plan }
+		return plan
+	end
+
+	-- The edge of zone id within limit pixels of the mouse at x, y, p the
+	-- mouse's place on the map: { a, b, p = the nearest place on it, px, d in
+	-- pixels, near = within EDGE_PX, by }, or false. In metres, as before,
+	-- when the screen places cannot be read (by = "metres", scale = pixels
+	-- a metre). Off the terrain there is none: no point could go there.
+	function E.at(x, y, p, cam, id, limit)
+		if not p then return false end
+		local polys = controller.polys(S.ctl, id)
+		if cam then
+			local ok, e = pcall(function()
+				local view = E.view(cam)
+				return input.pickEdgePx(E.plan(cam, view, id, polys), x, y, limit, view)
+			end)
+			if ok then
+				if not e then return false end
+				e.by, e.near = "screen", e.d <= controller.EDGE_PX
+				return e
+			end
+		end
+		local r = reach(x, y, limit)
+		local a, b, d, qx, qy = input.pickEdge(polys, p, r)
+		if not a then return false end
+		return { a = a, b = b, p = { qx, qy }, d = d * limit / r, by = "metres", scale = limit / r,
+			near = d <= reach(x, y, controller.EDGE_PX) }
+	end
+
+	-- whether the zone left by the last click may still come back: anything
+	-- else that moved the mode or the selection since ends it
+	function E.checkLost()
+		local l, c = S.lost, S.ctl
+		if l and (l.mode ~= c.mode or l.selected ~= c.selected or not controller.zone(c, l.id)) then S.lost = nil end
+		return S.lost
+	end
+
 	local function unmark(key)
 		pcall(function() api.gui.mission.removeZone(key) end)
 	end
@@ -545,7 +625,7 @@ local function build()
 	local function clearMarks()
 		for _, key in ipairs(S.marks) do unmark(key) end
 		S.marks, S.marked, S.draftDrawn, S.markSig = {}, {}, false, nil
-		S.lit, S.spots = nil, {}
+		S.lit, S.spots, S.edge = nil, {}, nil
 	end
 
 	local function mark(key, poly, color)
@@ -746,12 +826,52 @@ local function build()
 		if want and pts[want] then pointMark(want, pts[want], cam) end
 	end
 
+	-- takes the edge's mark off the map
+	function E.unmark()
+		local key = EDIT_KEY .. "_e"
+		if not S.marked[key] then return end
+		unmark(key)
+		S.marked[key] = nil
+		for i = #S.marks, 1, -1 do
+			if S.marks[i] == key then table.remove(S.marks, i) end
+		end
+	end
+
+	-- The mark on the edge under the mouse, where a double-click adds the
+	-- point; none where the game would refuse it. As big as a lit corner:
+	-- both say what a click there takes. Only it is set, and only when it
+	-- moved far enough to see (a Moved comes all the time)
+	function E.mark(cam)
+		local c, last = S.ctl, S.edge
+		local h = c.hover
+		if not (S.open and c.mode == "edit" and not c.drag and h and h.kind == "edge" and h.id == c.selected and h.p) then
+			S.edge = nil
+			return E.unmark()
+		end
+		local ok = input.insertPoint(controller.polys(c, h.id), h.i, h.j, h.p) ~= nil
+		if last and last.ok == ok then
+			local still, d = pcall(function()
+				-- where the mark drawn is now: the camera may have moved
+				local a = h.px and pixel(grounded(last.p))
+				if a then return math.sqrt((a[1] - h.px[1]) ^ 2 + (a[2] - h.px[2]) ^ 2) end
+				return math.sqrt((last.p[1] - h.p[1]) ^ 2 + (last.p[2] - h.p[2]) ^ 2) * (h.scale or math.huge)
+			end)
+			if still and d < EDGE_STEP_PX then return end
+		end
+		S.edge = { p = { h.p[1], h.p[2] }, ok = ok }
+		if not ok then return E.unmark() end
+		local col, key = controller.markColor(c) or MARK_COLOR, EDIT_KEY .. "_e"
+		if S.marked[key] then unmark(key) end
+		mark(key, square(h.p, (markHalf(h.p, cam, S.markH)) * LIT), { col[1], col[2], col[3], 1 })
+	end
+
 	-- The marks of the mode: the points of the zone being edited and the
 	-- shape while a point is dragged, the first corner of an N zone and the
 	-- rectangle to the mouse, the zones of the junction while picking and
 	-- sizing. The zones themselves are drawZones.
 	local function drawMarks()
 		clearMarks()
+		E.checkLost()
 		S.draftMarks = nil
 		if not S.open then return end
 		local c = S.ctl
@@ -775,7 +895,7 @@ local function build()
 			for i, p in ipairs(controller.points(c)) do
 				if i ~= held then pointMark(i, p, cam) end
 			end
-			if draft then grabMark(cam) end
+			if draft then grabMark(cam) else E.mark(cam) end
 		elseif c.mode == "draw" then
 			-- the draft in its use's colour: the area under the points, the
 			-- first point doubled when a click there closes the polygon
@@ -863,6 +983,7 @@ local function build()
 
 	-- the game's "back" (Esc, onBack): a step back, or the window closes
 	local function back(onClose)
+		S.lost = nil
 		if controller.back(S.ctl, S.step) then
 			drawMarks()
 			redraw()
@@ -896,17 +1017,82 @@ local function build()
 			if near({ x = x, y = y }, g) then return nil end
 			d.out = true
 		end
-		return world(x + g.dx, y + g.dy)
+		local w = world(x + g.dx, y + g.dy)
+		-- a point added by metres: its distance from the mouse on the map
+		if w and g.off then w = { w[1] + g.off[1], w[2] + g.off[2] } end
+		return w
 	end
 
 	-- edit: what the mouse at x, y is over, p its place on the map
 	local function hoverAt(x, y, p, cam)
 		local hit = aimAt(x, y, cam)
-		-- the metres only for what they measure: a point when the
-		-- screen could not, an edge when no point is hit
+		-- the metres only when the screen could not measure a point; the
+		-- edge only when no point is hit
 		local grab = hit == nil and reach(x, y, controller.HANDLE_PX) or nil
-		local edge = not hit and reach(x, y, controller.EDGE_PX) or nil
-		controller.move(S.ctl, p, grab, edge, hit)
+		local edge = not hit and E.at(x, y, p, cam, S.ctl.selected, controller.EDGE_PX)
+		controller.move(S.ctl, p, grab, nil, hit, edge)
+	end
+
+	-- A double-click while a zone is edited, or on what its first click
+	-- left (S.lost). In the order a player means it: a corner of the zone
+	-- selected (nothing is added), its edge (a point), then the zone the
+	-- first click left, when this place is within MISS_PX of it: a click a
+	-- little off must not lose the zone the player works on. Between
+	-- EDGE_PX and MISS_PX nothing is added: no mark showed there. Returns
+	-- consumed, event, and whether the second click is spent (its release
+	-- would select what is under it).
+	function E.double(evt, p)
+		local c, x, y = S.ctl, evt.x, evt.y
+		local lost = E.checkLost()
+		-- one double uses it up, whichever way it goes
+		S.lost = nil
+		local cam = readCamera()
+		-- metres for a corner when the screen could not measure
+		local function corner(id)
+			local pts = input.points(controller.polys(c, id))
+			local hit = aimPts(pts, x, y, cam)
+			if hit == nil and p then hit = input.pick(pts, p, reach(x, y, controller.HANDLE_PX)) end
+			return hit or false
+		end
+		local function add(e)
+			local was = c.drag
+			local used, ev = controller.double(c, p, nil, S.press ~= nil, false, e)
+			if c.drag and c.drag ~= was then
+				-- held at its place on the edge: the mouse is up to EDGE_PX off,
+				-- and the point must not jump there
+				c.drag.px = { x = x, y = y, dx = e.px and e.px[1] - x or 0, dy = e.px and e.px[2] - y or 0,
+					off = not e.px and { e.p[1] - p[1], e.p[2] - p[2] } or nil }
+				-- no press open: when its own is told after it, in this step,
+				-- that press keeps the point (see Pressed)
+				if not S.press then c.drag.px.step = S.step end
+				c.hover = nil
+				return used, ev, false
+			end
+			-- refused: the release must not take the selection
+			return used, ev, true
+		end
+		local e = false
+		if c.mode == "edit" then
+			local hit = corner(c.selected)
+			if hit then return controller.double(c, p, nil, false, hit) end
+			e = E.at(x, y, p, cam, c.selected, controller.MISS_PX)
+			if e and e.near then return add(e) end
+		end
+		if lost then
+			local hit = corner(lost.id)
+			local back = not hit and E.at(x, y, p, cam, lost.id, controller.MISS_PX)
+			if hit or back then
+				-- a corner of the other zone the second press took goes with it
+				controller.select(c, lost.id)
+				if back and back.near then return add(back) end
+				return true, nil, true
+			end
+		end
+		if e then
+			-- a corner taken by the second press is still in the hand: its release ends that drag
+			return true, nil, c.drag == nil
+		end
+		return false
 	end
 
 	local function onMouse(evt)
@@ -921,7 +1107,10 @@ local function build()
 			S.press = { x = evt.x, y = evt.y, button = evt.button,
 				spent = d ~= nil and evt.button == 0 and d.step == S.step and near(evt, d) }
 			S.clickTaken = false
+			-- the zone the click before left: its double comes at this press or not at all
+			if evt.button == 0 and S.lost then S.lost.armed = true end
 			if evt.button == 2 then
+				S.lost = nil
 				-- handled on Clicked; claiming it keeps the game's "back" off
 				return c.mode ~= "idle"
 			end
@@ -933,6 +1122,10 @@ local function build()
 				local step = own.step
 				own.step = nil
 				if step == S.step and near(evt, own) then return true end
+			end
+			-- the press of a double that missed an edge takes no corner
+			if S.press.spent and (c.mode == "edit" or c.mode == "idle") then
+				return controller.PASS_PRESS == false
 			end
 			local p = world(evt.x, evt.y)
 			local hit, at
@@ -990,6 +1183,7 @@ local function build()
 				drawMarks()
 			else
 				light(cam)
+				if c.mode == "edit" then E.mark(cam) end
 			end
 			return false
 		elseif evt.type == Type.Released then
@@ -997,7 +1191,10 @@ local function build()
 			S.press = nil
 			if evt.button ~= 0 then return false end
 			S.cornerAt = nil
-			-- the release of the double that closed a polygon: no corner of
+			-- the second click ends and no double came: the zone stays left
+			if S.lost and S.lost.armed then S.lost = nil end
+			-- the release of the double that missed an edge selects nothing,
+			-- and of the one that closed a polygon: no corner of
 			-- the next one. Known by its press, not by the steps since the
 			-- close: a button is held for as long as the player likes (e2e:
 			-- a double-click 60 ms apart was too slow for one step), and the
@@ -1024,13 +1221,21 @@ local function build()
 			elseif press and press.button == 0 and near(evt, press) then
 				-- the reaches let a click on the selected zone's point or edge keep it
 				-- in draw the reach closes a polygon on its first point
-				local hit
-				if c.mode == "edit" then hit = aimAt(evt.x, evt.y, readCamera()) end
+				local hit, edge
+				local before = c.mode == "edit" and c.selected or nil
+				if before then
+					local cam = readCamera()
+					hit = aimAt(evt.x, evt.y, cam)
+					edge = not hit and E.at(evt.x, evt.y, p, cam, before, controller.EDGE_PX)
+				end
 				local grab = (c.mode == "edit" and reach(evt.x, evt.y, controller.HANDLE_PX))
 					or (c.mode == "draw" and reach(evt.x, evt.y, controller.CLOSE_PX)) or nil
-				local edge = c.mode == "edit" and reach(evt.x, evt.y, controller.EDGE_PX) or nil
 				local drawing = hasPoly(c)
-				took = handled(controller.click(c, p, grab, edge, hit))
+				local used, ev = controller.click(c, p, grab, nil, hit, edge)
+				if before and (c.mode ~= "edit" or c.selected ~= before) then
+					S.lost = { id = before, mode = c.mode, selected = c.selected }
+				end
+				took = handled(used, ev)
 				if drawing and c.draft == nil then S.cornerAt = { x = evt.x, y = evt.y } end
 			end
 			-- the press went to the game (PASS_PRESS), so its Clicked may select a
@@ -1045,6 +1250,7 @@ local function build()
 			-- right-clicks are taken on Clicked, not Released: we read that they come as
 			-- Pressed + Clicked without Released, and that a double-click comes after its
 			-- first click's Released [guess, 【推測】; the order is not measured]
+			S.lost = nil
 			local p = world(evt.x, evt.y)
 			local hit
 			if c.mode == "edit" then hit = aimAt(evt.x, evt.y, readCamera()) end
@@ -1057,19 +1263,14 @@ local function build()
 			return handled(took, ev)
 		elseif evt.type == Type.DoubleClicked and evt.button == 0 then
 			local p = world(evt.x, evt.y)
-			local px = c.mode == "draw" and controller.CLOSE_PX or controller.EDGE_PX
 			-- S.press still open: the double came on its second press, before
 			-- that click's release, so no point of the double's own is drawn yet
 			local drawing = hasPoly(c)
-			local was = c.drag
-			local used, ev = controller.double(c, p, reach(evt.x, evt.y, px), S.press ~= nil)
-			if c.drag and c.drag ~= was then
-				-- the added point is held at the mouse
-				c.drag.px = { x = evt.x, y = evt.y, dx = 0, dy = 0 }
-				-- no press open: when its own is told after it, in this step,
-				-- that press keeps the point (see Pressed)
-				if not S.press then c.drag.px.step = S.step end
-				c.hover = nil
+			local used, ev, spent
+			if c.mode == "edit" or E.checkLost() then
+				used, ev, spent = E.double(evt, p)
+			else
+				used, ev = controller.double(c, p, reach(evt.x, evt.y, controller.CLOSE_PX), S.press ~= nil)
 			end
 			local took = handled(used, ev)
 			-- this double closed the polygon, or its first click did on the
@@ -1078,7 +1279,7 @@ local function build()
 			-- click that draws. The release is still to come when the double
 			-- came on the press [計測, 40464], whichever of the two was told
 			-- first (not known)
-			if (drawing and c.draft == nil)
+			if spent or (drawing and c.draft == nil)
 				or (c.mode == "draw" and c.shape == "poly" and S.cornerAt and near(evt, S.cornerAt)) then
 				if S.press then
 					S.press.spent = true
@@ -1106,6 +1307,7 @@ local function build()
 	-- a button's click: the change shown, and the zone window following it
 	local function clicked(onClick)
 		return function()
+			S.lost = nil
 			local ok, e = pcall(onClick)
 			if not ok then log("a button raised: " .. tostring(e)) end
 			drawMarks()
@@ -1228,9 +1430,15 @@ local function build()
 	-- that replaces the params (not recorded [推測]). No window is switched
 	-- away while one shows (addWindow alone), so what is left to guard is
 	-- an onClose twice [計測] or after our removeWindow:
-	-- S.zw.open is false then
-	local function zoneCloseShown()
+	-- S.zw.open is false then. gen: the opening it was made for (nil: the
+	-- one shown). A double-click may close the window and open it again at
+	-- once (E.double): the onClose of the first, told late, must not let the
+	-- zone go again. Only for CLOSE_STEPS, as the game may keep the first
+	-- onClose for good, and then it is the player's ✕
+	local function zoneCloseShown(gen)
 		if not S.zw.open then return end
+		if gen and gen ~= S.zw.gen and S.step - (S.zw.openedAt or 0) <= CLOSE_STEPS then return end
+		S.lost = nil
 		-- another selection (or none): the window follows the state
 		if S.ctl.selected == S.zw.zone then
 			controller.deselect(S.ctl)
@@ -1252,6 +1460,7 @@ local function build()
 	-- Esc in the zone window: through controller.back, as the Easy Zoning
 	-- window's Esc, so one Esc that reaches both is one step back (the fold)
 	local function zoneBack()
+		S.lost = nil
 		controller.back(S.ctl, S.step)
 		drawMarks()
 		redraw()
@@ -1282,6 +1491,9 @@ local function build()
 		S.zw.sig = sig
 		S.zw.serial = S.zw.serial + 1
 		local serial = S.zw.serial
+		local was = S.zw.open
+		if not was then S.zw.gen, S.zw.openedAt = S.zw.gen + 1, S.step end
+		local gen = S.zw.gen
 		local function remove()
 			local ev = controller.remove(S.ctl, id)
 			local sent = send(ev)
@@ -1294,14 +1506,13 @@ local function build()
 			-- function); its click and the probe's ui.zoneDelete run this
 			removeText = T("EZ_REMOVE"),
 			delete = clicked(remove), onDelete = zoneDeleteShown,
-			onClose = zoneCloseShown,
+			onClose = function() zoneCloseShown(gen) end,
 			onBack = zoneBack,
 		}
 		-- another zone, or another place: addWindow alone, also while one is
 		-- shown, as the same recipe and key replace its params in place and
 		-- bring it to the front [ソース, builtin.lua
 		-- 967-1003]; no remove and add on the same key in one go
-		local was = S.zw.open
 		local ok, e = pcall(function() windowApi().addWindow(ZoneWindow, zone_window.KEY, params) end)
 		if ok then
 			S.zw.open, S.zw.zone, S.zw.type, S.zw.cls, S.zw.params, S.zw.err = true, id, typeKey, cls, params, nil
@@ -1396,7 +1607,7 @@ local function build()
 			-- keeps the game's refusal: no notice shows it elsewhere
 			controller.close(c)
 			clearMarks()
-			S.water, S.aim = nil, nil
+			S.water, S.aim, S.lost, S.plans = nil, nil, nil, {}
 			drawZones()
 			-- closes the zone window (S.open is false)
 			syncZoneWindow()
@@ -1433,6 +1644,10 @@ local function build()
 					if c.mode == "edit" and h and h.kind == "point" and S.mouse then
 						local hit = aimAt(S.mouse[1], S.mouse[2], readCamera())
 						c.hover = hit and { kind = "point", id = c.selected, i = hit } or nil
+					elseif c.mode == "edit" and h and h.kind == "edge" and not c.drag and S.mouse then
+						-- the edge may be gone or elsewhere
+						local x, y = S.mouse[1], S.mouse[2]
+						hoverAt(x, y, world(x, y), readCamera())
 					end
 					drawMarks()
 					redraw()
@@ -1590,12 +1805,28 @@ local function build()
 		end,
 		-- what the mouse was last measured with: the water's height, the point
 		-- it takes and that point's pixel, the mouse's own pixel, and whether
-		-- the screen places could not be read (fallback: metres). As kept, no
-		-- camera call: the probe asks at any time
+		-- the screen places could not be read (fallback: metres). edge: the
+		-- edge it takes, ok when a point can be added there; mark: the place
+		-- marked on it; lost: the zone the last click left, kept for that
+		-- click's own double. As kept, no camera call: the probe asks at any time
 		aim = function()
 			if not S.open then return nil end
 			local a = S.aim or {}
-			return { water = S.water, hover = a.hover, at = a.at, mouse = S.mouse, fallback = a.fallback }
+			local h, e = S.ctl.hover, S.edge
+			local over = h and h.kind == "edge" and h.p and { a = h.i, b = h.j, p = { h.p[1], h.p[2] },
+				px = h.px and { h.px[1], h.px[2] } or nil, d = h.d, by = h.by, ok = e ~= nil and e.ok == true } or nil
+			return { water = S.water, hover = a.hover, at = a.at, mouse = S.mouse, fallback = a.fallback,
+				edge = over, mark = e and e.ok and { e.p[1], e.p[2] } or nil, lost = S.lost and S.lost.id or nil }
+		end,
+		-- a mouse event by its pixel, through the handler the game calls: what
+		-- it returned (true: kept from the game), nil while the window is closed
+		mouse = function(name, x, y, button)
+			if not S.open then return nil end
+			local ok, r = pcall(function()
+				return onMouse({ type = api.gui.mouse.Event.Type[name], x = x, y = y, button = button or 0 })
+			end)
+			if not ok then log("ui.mouse raised: " .. tostring(r)); return nil end
+			return r == true
 		end,
 		-- what the last drawMarks drew of the draft: its points, its area
 		-- and the line from one point to the mouse
@@ -1655,7 +1886,7 @@ local function build()
 		react.onMount(function() S.lay.pendingBefore = nil end)
 		-- a load whose window unmount did not run leaves the window open in
 		-- S: openWindow's guard would then refuse every click
-		react.onMount(function() S.open = false end)
+		react.onMount(function() S.open, S.lost, S.plans = false, nil, {} end)
 		-- nor the zone window: the load took it, and a selection of the game
 		-- before would match the same id, type and place, so sync would see
 		-- nothing to do and leave no window while reading it open (an

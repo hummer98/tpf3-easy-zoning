@@ -5273,7 +5273,7 @@ test("grab T8: the marks keep their size on the screen; a zoom draws them again 
 	layerTeardown()
 end)
 
-test("grab T11: points 40 px apart leave the edge between them and the inside free", function()
+test("grab T11: points 40 px apart leave the edge between them free", function()
 	local G = tiltScene()
 	-- 8 m sideways is about 40 px; the height is as many pixels
 	local w, h = 8, 13
@@ -5291,7 +5291,8 @@ test("grab T11: points 40 px apart leave the edge between them and the inside fr
 	G.ev("Moved", G.at(50, 30, -15, 0))
 	eq(G.lit(), nil, "but not 36 here")
 	G.ev("Moved", G.at(50 + w / 2, 30 + h / 2))
-	eq(G.peek().hover.kind, "zone")
+	-- 20 px from the edges beside it: an edge's too (24 px), and the zone stays selected
+	eq(G.peek().hover.kind, "edge")
 	G.click(G.at(50 + w / 2, 30 + h / 2))
 	eq(G.peek().selected, 6); eq(#sentCmds, 0)
 	layerTeardown()
@@ -5301,12 +5302,16 @@ test("grab T13: a double-click on an edge near a point adds one point and moves 
 	-- what is sent by the double and the button's release, as text
 	local function sent(metres, order, drag)
 		local G = tiltScene()
-		-- along the edge from point 1: inside that point's 36 px
+		-- along the edge from point 1: outside that point's 36 px, where a
+		-- double-click adds one
 		local x, y = G.at(metres, 0)
 		G.ev("Moved", x, y)
-		eq(G.lit(), 1, "the scene")
+		eq(G.lit(), nil, "the scene")
 		G.ev("Pressed", x, y); G.ev("Released", x, y); G.ev("Clicked", x, y)
-		for _, kind in ipairs(order) do eq(G.ev(kind, x, y), true, kind .. " is the tool's") end
+		for k, kind in ipairs(order) do
+			-- a press told before its double is on no corner: the game's too
+			eq(G.ev(kind, x, y), k == 2 or kind == "DoubleClicked", kind .. " is the tool's")
+		end
 		local tx, ty = x + 4, y
 		if drag then tx, ty = G.at(20, -30) end
 		G.ev("Moved", tx, ty); G.ev("Released", tx, ty); G.ev("Clicked", tx, ty)
@@ -5329,7 +5334,7 @@ test("grab T13: a double-click on an edge near a point adds one point and moves 
 		layerTeardown()
 		return table.concat(out, "; ")
 	end
-	for _, metres in ipairs({ 3, 5 }) do
+	for _, metres in ipairs({ 10, 12 }) do
 		for _, drag in ipairs({ false, true }) do
 			local a = sent(metres, { "Pressed", "DoubleClicked" }, drag)
 			eq(sent(metres, { "DoubleClicked", "Pressed" }, drag), a, "the same in either order")
@@ -5339,9 +5344,9 @@ end)
 
 test("grab M2: only the double's own press keeps its point; any other takes the corner it is on", function()
 	-- how many steps later and where the press after the double comes
-	for _, w in ipairs({ { 0, 100, 60, 3 }, { 3, 5, 0, 1 }, { 3, 100, 60, 3 } }) do
+	for _, w in ipairs({ { 0, 100, 60, 3 }, { 3, 3, 0, 1 }, { 3, 100, 60, 3 } }) do
 		local G = tiltScene()
-		local x, y = G.at(5, 0)
+		local x, y = G.at(10, 0)
 		G.ev("Pressed", x, y); G.ev("Released", x, y); G.ev("Clicked", x, y)
 		G.ev("DoubleClicked", x, y)
 		eq(G.peek().drag.i, 2, "the scene")
@@ -5352,11 +5357,11 @@ test("grab M2: only the double's own press keeps its point; any other takes the 
 	end
 	-- kept once: a second press in the same step is a new one
 	local G = tiltScene()
-	local x, y = G.at(5, 0)
+	local x, y = G.at(10, 0)
 	G.ev("DoubleClicked", x, y)
 	G.ev("Pressed", x, y)
 	eq(G.peek().drag.i, 2)
-	G.ev("Pressed", x, y)
+	G.ev("Pressed", G.at(3, 0))
 	eq(G.peek().drag.i, 1)
 	layerTeardown()
 end)
@@ -5475,6 +5480,569 @@ test("content: loading a file creates no global but data", function()
 			if k ~= "data" then error(f .. " creates the global " .. tostring(k)) end
 		end
 	end
+end)
+
+------------------------------------------------------------------------
+-- edges by the screen: the edge under the mouse, its mark, the
+-- double-click that adds a point on it, and the one that misses it
+------------------------------------------------------------------------
+
+-- the scene of tiltScene on land, zone 6 in the shape poly when given
+local function edgeScene(poly, prep)
+	local G = tiltScene(prep or onLand)
+	-- the zones as the game script has them next; read at once
+	G.rev = 1
+	function G.zones(zs)
+		G.rev = G.rev + 1
+		G.gs = { revision = G.rev, last = {}, zones = zs }
+		G.R.timers[#G.R.timers]()
+	end
+	function G.with(z)
+		local zs = {}
+		for i, o in ipairs(G.gs.zones) do zs[i] = o.id == z.id and z or o end
+		if z.id ~= 5 and z.id ~= 6 and z.id ~= 7 then zs[#zs + 1] = z end
+		G.zones(zs)
+	end
+	if poly then G.with({ id = 6, kind = "N", poly = poly }) end
+	function G.kind()
+		local h = G.peek().hover
+		return h and h.kind or nil
+	end
+	-- one click, all three events
+	function G.first(x, y) G.ev("Pressed", x, y); G.ev("Released", x, y); G.ev("Clicked", x, y) end
+	-- the second click of a double: "PD" the press told first, "DP" the double
+	function G.second(x, y, order, keep)
+		local took
+		for k in (order or "PD"):gmatch(".") do
+			local r = G.ev(k == "P" and "Pressed" or "DoubleClicked", x, y)
+			if k == "D" then took = r end
+		end
+		if not keep then G.ev("Released", x, y); G.ev("Clicked", x, y) end
+		return took
+	end
+	function G.twice(x, y, order) G.first(x, y); return G.second(x, y, order) end
+	function G.mark() return G.sq("_e") end
+	return G
+end
+
+local function names()
+	local out = {}
+	for i, s in ipairs(sentCmds) do out[i] = s.event:gsub("^hummer_easy_zoning%.", "") end
+	return table.concat(out, ",")
+end
+
+-- eye over the scene, along the slope as tiltCamera has it, and from the side
+local CAMERAS = {
+	above = { { 50, 29, 800 }, { 50, 30, 0 } },
+	tilted = { { 50, -600, 500 }, { 50, 30, 0 } },
+	flat = { { 50, -760, 190 }, { 50, 30, 0 } },
+	side = { { 650, -200, 500 }, { 50, 30, 0 } },
+}
+
+test("edge L1: an edge is taken within 24 px on the screen, whichever way the camera looks", function()
+	for name, cam in pairs(CAMERAS) do
+		local G = edgeScene()
+		G.eye, G.center = cam[1], cam[2]
+		local q = { { 0, 0 }, { 100, 0 }, { 100, 60 }, { 0, 60 } }
+		for i = 1, 4 do
+			local a, b = q[i], q[i % 4 + 1]
+			local ax, ay = G.px(a[1], a[2])
+			local bx, by = G.px(b[1], b[2])
+			local l = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+			local nx, ny = (by - ay) / l, -(bx - ax) / l
+			local mx, my = (ax + bx) / 2, (ay + by) / 2
+			for _, s in ipairs({ 1, -1 }) do
+				local what = name .. " edge " .. i .. " side " .. s
+				G.ev("Moved", mx + s * 22.8 * nx, my + s * 22.8 * ny)
+				eq(G.kind(), "edge", what .. " at 23")
+				G.ev("Moved", mx + s * 25.2 * nx, my + s * 25.2 * ny)
+				truthy(G.kind() ~= "edge", what .. " at 25")
+			end
+		end
+		layerTeardown()
+	end
+end)
+
+test("edge L2: a corner comes first: it lights, a double-click there adds nothing", function()
+	for _, order in ipairs({ "PD", "DP" }) do
+		local G = edgeScene()
+		local x, y = G.at(0, 0, 20, 0)
+		G.ev("Moved", x, y)
+		eq(G.lit(), 1); eq(G.mark(), nil, "no edge mark beside a lit corner")
+		G.twice(x, y, order)
+		eq(names(), "", "nothing sent"); eq(G.peek().selected, 6)
+		layerTeardown()
+	end
+end)
+
+test("edge L2: from the second press on a corner the drag stays, however far the double's place is", function()
+	local G = edgeScene()
+	local x, y = G.at(0, 0, -20, 20)
+	G.first(x, y)
+	G.ev("Pressed", x, y)
+	eq(G.peek().drag.i, 1, "the scene")
+	-- 28 px from both edges and 40 from the corner by now
+	local x2, y2 = G.at(0, 0, -28, 28)
+	eq(G.ev("DoubleClicked", x2, y2), true)
+	eq(G.peek().drag and G.peek().drag.i, 1, "still dragged")
+	G.ev("Moved", x2 + 100, y2); G.ev("Released", x2 + 100, y2)
+	eq(names(), "move"); eq(sentCmds[1].param.i, 1)
+	layerTeardown()
+end)
+
+test("edge L2: where the point would be refused there is no mark, and the selection stays", function()
+	-- a shape that crosses itself takes no point
+	local G = edgeScene({ { 0, 0 }, { 100, 0 }, { 0, 60 }, { 100, 60 } })
+	local x, y = G.at(50, 0, 0, 5)
+	G.ev("Moved", x, y)
+	eq(G.kind(), "edge", "the scene"); eq(G.mark(), nil, "no mark")
+	G.twice(x, y)
+	eq(names(), ""); eq(G.peek().selected, 6); eq(G.peek().drag, nil)
+	layerTeardown()
+end)
+
+test("edge L3: long edges over hills, over water and with an end off the window are where they are drawn", function()
+	local long = { { -900, 0 }, { 900, 0 }, { 900, 60 }, { -900, 60 } }
+	local hill = function(x) return 25 * math.sin(x / 70) end
+	for _, how in ipairs({ "hills", "water", "near" }) do
+		local G = edgeScene(long, function(G)
+			if how == "water" then return end
+			onLand(G)
+		end)
+		local z = function() return 0 end
+		if how == "hills" then
+			z = hill
+			api.engine.terrain.getHeightAt = function(v) return hill(v.x) end
+		elseif how == "near" then
+			-- only a part of the edge fits the window
+			G.eye, G.center = { 50, -60, 50 }, { 50, 0, 0 }
+		end
+		local n = 0
+		for wx = -150, 250, how == "near" and 7 or 23 do
+			local x, y = G.project(wx, 0, z(wx))
+			if x > 10 and x < 2550 and y > 10 and y < 1430 then
+				n = n + 1
+				G.ev("Moved", x, y)
+				eq(G.kind(), "edge", how .. " at " .. wx)
+				local mx, my = G.mark()
+				truthy(mx, how .. ": marked at " .. wx)
+				local px, py = G.project(mx, my, z(mx))
+				closeTo(px, x, 4, how .. " x"); closeTo(py, y, 4, how .. " y")
+			end
+		end
+		truthy(n >= 3, "seen: " .. n)
+		layerTeardown()
+	end
+end)
+
+test("edge L3: the mirror image of an edge behind the camera is not taken", function()
+	-- looking level: the ground behind comes out above the horizon
+	local G = edgeScene({ { 30, -500 }, { 30, -3000 }, { 50, -3000 }, { 50, -500 } })
+	G.eye, G.center = { 50, -100, 20 }, { 50, -50, 20 }
+	api.gui.camera.traceToTerrain = function() return { x = 50, y = 900, z = 0 } end
+	local x, y = G.project(30, -1500, 0)
+	truthy(x > 0 and x < 2560 and y > 0 and y < 1440, "the image is in the window")
+	G.ev("Moved", x, y)
+	eq(G.kind(), nil)
+	layerTeardown()
+end)
+
+test("edge L4: without the screen places the edges are taken by metres, and nothing raises", function()
+	for _, how in ipairs({ "missing", "raises", "getEye" }) do
+		local G = edgeScene(nil, function(G)
+			onLand(G)
+			local cam = api.gui.camera
+			if how == "missing" then cam.world2Screen = nil
+			elseif how == "raises" then cam.world2Screen = function() error("no") end
+			else cam.getEye = nil end
+		end)
+		local before = #G.printed
+		local x, y = G.at(50, 0)
+		G.ev("Moved", x, y)
+		eq(G.kind(), "edge", how)
+		local mx, my = G.mark()
+		closeTo(mx, 50, 1, how); closeTo(my, 0, 0.5, how)
+		G.twice(x, y)
+		eq(names(), "addPoint", how); closeTo(sentCmds[1].param.p[2], 0, 0.01)
+		eq(#G.printed, before, how .. ": nothing logged")
+		layerTeardown()
+	end
+end)
+
+test("edge L5: one mark follows the mouse along the edge, and only it is drawn", function()
+	local G = edgeScene()
+	eq(G.mark(), nil)
+	for _, wx in ipairs({ 30, 40, 55, 70 }) do
+		local x, y = G.at(wx, 0, 0, 12)
+		local n = G.sets(function() G.ev("Moved", x, y) end)
+		truthy(n <= 1, "only the edge's mark: " .. n)
+		local mx, my, half = G.mark()
+		closeTo(mx, wx, 0.6); closeTo(my, 0, 0.01, "on the edge")
+		local _, _, corner = G.sq("_p1")
+		closeTo(half, corner * 1.5, corner * 0.4, "a lit corner's size")
+	end
+	-- a pixel along it: nothing to see, nothing drawn
+	local x, y = G.at(70, 0, 1, 12)
+	eq(G.sets(function() G.ev("Moved", x, y) end), 0, "a pixel")
+	eq(G.sets(function() G.ev("Moved", x + 5, y) end), 1, "six")
+	-- a full redraw keeps it
+	G.ask("snap", { on = true })
+	truthy(G.mark(), "after a full redraw")
+	-- fewer than three points are never sent
+	for k, z in pairs(zonesSet) do truthy(#z.pts >= 3, k) end
+	layerTeardown()
+end)
+
+test("edge L5: the mark goes off the edge, on a corner, in a drag, with the selection and the window", function()
+	local outs = {
+		off = function(G) G.ev("Moved", G.at(50, 0, 0, 60)) end,
+		corner = function(G) G.ev("Moved", G.at(0, 0, 3, 0)) end,
+		drag = function(G) G.ev("Pressed", G.at(0, 0)); G.ev("Moved", G.at(0, 0, 60, 60)) end,
+		right = function(G) G.right(G.at(50, 0, 0, 300)) end,
+		deselect = function(G) G.ask("deselect") end,
+		other = function(G) G.ask("select", { id = 7 }) end,
+		draw = function(G) G.ask("mode", { mode = "R", shape = "poly" }) end,
+		gone = function(G) G.zones({ G.gs.zones[1] }) end,
+		close = function(G) for _, f in ipairs(G.R.unmounts) do f() end end,
+	}
+	for what, f in pairs(outs) do
+		local G = edgeScene()
+		G.ev("Moved", G.at(50, 0, 0, 5))
+		truthy(G.mark(), "the scene")
+		f(G)
+		eq(G.mark(), nil, what)
+		layerTeardown()
+	end
+end)
+
+test("edge L6: a double-click within 24 px adds a point on the edge where the mark is, Snap on or off", function()
+	for _, snap in ipairs({ true, false }) do
+		for _, dy in ipairs({ 0, 22, -22 }) do
+			for _, order in ipairs({ "PD", "DP" }) do
+				local G = edgeScene()
+				G.ask("snap", { on = snap })
+				local x, y = G.at(37, 0, 0, dy)
+				G.ev("Moved", x, y)
+				local mx, my = G.mark()
+				eq(G.twice(x, y, order), true)
+				eq(names(), "addPoint")
+				local p = sentCmds[1].param
+				eq(p.id, 6); eq(p.i, 1); eq(p.j, 2); eq(p.snap, false, "never to a road beside it")
+				closeTo(p.p[2], 0, 1e-6, "on the edge")
+				local ax, ay = G.px(p.p[1], p.p[2])
+				local bx, by = G.px(mx, my)
+				truthy(math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2) <= 2, "where the mark was")
+				eq(G.peek().selected, 6)
+				layerTeardown()
+			end
+		end
+	end
+end)
+
+test("edge L7: the added point is held where it is, moves with the mouse and is sent once", function()
+	for _, order in ipairs({ "PD", "DP" }) do
+		for _, snap in ipairs({ true, false }) do
+			local G = edgeScene()
+			G.ask("snap", { on = snap })
+			local x, y = G.at(50, 0, 0, 20)
+			G.first(x, y); G.second(x, y, order, true)
+			eq(names(), "addPoint")
+			eq(G.peek().drag.i, 2, "held")
+			-- a shaking hand moves nothing
+			G.ev("Moved", x + 2, y + 1)
+			closeTo(G.peek().drag.p[2], 0, 1e-6, "no jump to the mouse")
+			G.ev("Moved", x + 50, y - 40)
+			local d = G.peek().drag
+			local px, py = G.px(d.p[1], d.p[2])
+			closeTo(px, x + 50, 2); closeTo(py, y - 20 - 40, 2, "20 px above the mouse")
+			G.ev("Released", x + 50, y - 40); G.ev("Clicked", x + 50, y - 40)
+			eq(names(), "addPoint,move")
+			local m = sentCmds[2].param
+			eq(m.i, 2); eq(m.rev, 1); eq(m.snap, snap)
+			local qx, qy = G.px(m.p[1], m.p[2])
+			closeTo(qx, x + 50, 2); closeTo(qy, y - 60, 2)
+			eq(G.peek().drag, nil)
+			layerTeardown()
+			-- released where it was: no move
+			G = edgeScene()
+			G.first(x, y); G.second(x, y, order)
+			eq(names(), "addPoint"); eq(G.peek().drag, nil)
+			layerTeardown()
+		end
+	end
+end)
+
+test("edge L7: by metres too the added point keeps the distance it was taken at", function()
+	local G = edgeScene(nil, function(G) onLand(G); api.gui.camera.world2Screen = nil end)
+	local x, y = G.at(50, 0, 0, 5)
+	G.first(x, y); G.second(x, y, "PD", true)
+	eq(names(), "addPoint")
+	local off = select(2, G.at(50, 0)) - y
+	G.ev("Moved", x + 50, y)
+	local d = G.peek().drag
+	closeTo(d.p[2], 0, 0.3, "still beside the mouse " .. off)
+	layerTeardown()
+end)
+
+-- a zone under everything near zone 6
+local UNDER = { id = 8, kind = "N", poly = { { -100, -60 }, { 200, -60 }, { 200, 160 }, { -100, 160 } } }
+
+test("edge L8: a double-click 24 to 48 px off keeps the zone and adds nothing, on bare ground or on another zone", function()
+	for _, under in ipairs({ false, true }) do
+		for _, dy in ipairs({ 27, 45 }) do
+			for _, order in ipairs({ "PD", "DP" }) do
+				local G = edgeScene()
+				if under then G.with(UNDER) end
+				local x, y = G.at(50, 0, 0, dy)
+				G.first(x, y)
+				eq(G.peek().selected, under and 8 or nil, "the first click is as before")
+				eq(G.second(x, y, order), true)
+				eq(G.peek().selected, 6, "back"); eq(G.peek().mode, "edit")
+				eq(names(), ""); eq(G.peek().drag, nil)
+				layerTeardown()
+			end
+		end
+		local G = edgeScene()
+		if under then G.with(UNDER) end
+		local x, y = G.at(50, 0, 0, 60)
+		G.twice(x, y)
+		eq(G.peek().selected, under and 8 or nil, "60 px: as before"); eq(names(), "")
+		layerTeardown()
+	end
+end)
+
+test("edge L8: a double-click brings the zone back up to 48 px from its edge, not beyond", function()
+	for _, order in ipairs({ "PD", "DP" }) do
+		-- seen from above a pixel down is a pixel off the edge
+		for _, w in ipairs({ { 47, 6 }, { 50, nil } }) do
+			local G = edgeScene()
+			G.eye, G.center = CAMERAS.above[1], CAMERAS.above[2]
+			local x, y = G.at(50, 0, 0, w[1])
+			G.first(x, y)
+			eq(G.peek().selected, nil, "let go by the first click")
+			G.second(x, y, order)
+			eq(G.peek().selected, w[2], w[1] .. " px"); eq(names(), "")
+			layerTeardown()
+		end
+	end
+end)
+
+test("edge L8a/L8b: the two clicks on either side of 24 px", function()
+	for _, order in ipairs({ "PD", "DP" }) do
+		for _, under in ipairs({ false, true }) do
+			-- 23, then 26: the zone stays, nothing is added
+			local G = edgeScene()
+			if under then G.with(UNDER) end
+			G.first(G.at(50, 0, 0, 23))
+			local x, y = G.at(50, 0, 0, 26)
+			G.second(x, y, order)
+			eq(G.peek().selected, 6); eq(names(), ""); eq(G.peek().drag, nil)
+			layerTeardown()
+			-- 26, then 23: the zone comes back with one point more
+			G = edgeScene()
+			if under then G.with(UNDER) end
+			G.first(G.at(50, 0, 0, 26))
+			x, y = G.at(50, 0, 0, 23)
+			G.second(x, y, order)
+			eq(G.peek().selected, 6); eq(names(), "addPoint"); eq(sentCmds[1].param.id, 6)
+			closeTo(sentCmds[1].param.p[2], 0, 1e-6)
+			layerTeardown()
+		end
+	end
+end)
+
+test("edge L8c: on the edge or a corner of the zone the first click took, that zone wins", function()
+	for _, order in ipairs({ "PD", "DP" }) do
+		-- 3 m below zone 6 there is room for about 10 px
+		local below = { id = 8, kind = "N", poly = { { 0, -60 }, { 100, -60 }, { 100, -3 }, { 0, -3 } } }
+		local G = edgeScene()
+		G.with(below)
+		local x, y = G.at(50, 0, 0, 30)
+		G.first(x, y)
+		eq(G.peek().selected, 8, "the scene")
+		G.second(x, y, order)
+		eq(G.peek().selected, 8); eq(names(), "addPoint"); eq(sentCmds[1].param.id, 8)
+		closeTo(sentCmds[1].param.p[2], -3, 1e-6)
+		layerTeardown()
+		G = edgeScene()
+		G.with({ id = 8, kind = "N", poly = { { 40, -60 }, { 100, -60 }, { 100, -3 }, { 40, -3 } } })
+		x, y = G.at(40, -3, 10, 20)
+		G.first(x, y)
+		eq(G.peek().selected, 8, "the scene")
+		G.second(x, y, order)
+		eq(G.peek().selected, 8, "a corner"); eq(names(), ""); eq(G.peek().drag, nil)
+		layerTeardown()
+	end
+end)
+
+test("edge L8d: a corner the second press took does not stay in the hand when the double goes back", function()
+	local G = edgeScene()
+	G.with({ id = 8, kind = "N", poly = { { 40, -60 }, { 160, -60 }, { 160, -3 }, { 40, -3 } } })
+	local x, y = G.at(40, -3, 25, 25)
+	G.first(x, y)
+	eq(G.peek().selected, 8, "the scene")
+	G.ev("Pressed", x, y)
+	truthy(G.peek().drag, "its corner is taken")
+	G.ev("DoubleClicked", x + 4, y + 4)
+	eq(G.peek().selected, 6); eq(G.peek().drag, nil)
+	G.ev("Moved", x + 60, y + 60); G.ev("Released", x + 60, y + 60)
+	eq(names(), "", "no move")
+	layerTeardown()
+end)
+
+test("edge L8e: the zone left by a click comes back only by that click's own double", function()
+	local outs = {
+		right = function(G) G.right(G.at(50, 0, 0, 400)) end,
+		mode = function(G) G.ask("mode", { mode = "R", shape = "poly" }); G.ask("mode", { mode = "idle" }); end,
+		drawing = function(G) G.ask("mode", { mode = "R", shape = "poly" }) end,
+		select = function(G) G.ask("select", { id = 7 }) end,
+		esc = function(G) G.ask("select", { id = 7 }); G.ask("zoneBack") end,
+		gone = function(G) G.zones({ G.gs.zones[1], G.gs.zones[3] }) end,
+		another = function(G) G.first(G.at(50, 0, 0, 400)) end,
+		twice = function(G) G.second(G.at(50, 0, 0, 400)) end,
+		reopened = function(G)
+			for _, f in ipairs(G.R.unmounts) do f() end
+			for _, f in ipairs(G.R.mounts) do f() end
+		end,
+	}
+	for what, f in pairs(outs) do
+		local G = edgeScene()
+		local x, y = G.at(50, 0, 0, 30)
+		G.first(x, y)
+		eq(G.peek().selected, nil, "the scene")
+		f(G)
+		G.ev("DoubleClicked", x, y)
+		truthy(G.peek().selected ~= 6, what .. ": not back")
+		for _, s in ipairs(sentCmds) do truthy(s.event ~= "hummer_easy_zoning.addPoint", what .. ": nothing added") end
+		layerTeardown()
+	end
+	-- used once, on whichever way the double went
+	local G = edgeScene()
+	local x, y = G.at(50, 0, 0, 30)
+	G.twice(x, y)
+	eq(G.peek().selected, 6)
+	G.ask("deselect")
+	G.ev("DoubleClicked", x, y)
+	eq(G.peek().selected, nil, "spent")
+	layerTeardown()
+end)
+
+test("edge L8f: the zone window's close told late does not let the zone go again", function()
+	for _, late in ipairs({ true, false }) do
+		local G = edgeScene()
+		local old = G.zw().params.onClose
+		local x, y = G.at(50, 0, 0, 30)
+		G.first(x, y)
+		eq(G.peek().zoneWindow.open, false, "closed by the first click")
+		G.second(x, y)
+		eq(G.peek().selected, 6); eq(G.peek().zoneWindow.open, true)
+		if late then
+			G.step(3); old()
+			eq(G.peek().selected, 6, "the close of the window before")
+			-- the player's own ✕
+			G.zw().params.onClose()
+			eq(G.peek().selected, nil)
+		else
+			-- the game may keep the first onClose for good: it works again
+			G.step(60); old()
+			eq(G.peek().selected, nil, "not refused for good")
+		end
+		layerTeardown()
+	end
+end)
+
+test("edge L9: the first click's Clicked may come after the second press", function()
+	-- { where the first click is, the second, what is sent }
+	for _, w in ipairs({ { 10, 10, "addPoint" }, { 30, 30, "" }, { 23, 26, "" }, { 26, 23, "addPoint" } }) do
+		local G = edgeScene()
+		local x, y = G.at(50, 0, 0, w[1])
+		local x2, y2 = G.at(50, 0, 0, w[2])
+		G.ev("Pressed", x, y); G.ev("Released", x, y)
+		G.ev("Pressed", x2, y2); G.ev("Clicked", x, y)
+		G.ev("DoubleClicked", x2, y2); G.ev("Released", x2, y2); G.ev("Clicked", x2, y2)
+		eq(names(), w[3], w[1] .. " then " .. w[2]); eq(G.peek().selected, 6); eq(G.peek().drag, nil)
+		-- and the next click is one of its own
+		G.first(G.at(50, 0, 0, 300))
+		eq(G.peek().selected, nil, "the next click lets it go")
+		layerTeardown()
+	end
+end)
+
+test("edge L10: an edge of an auto zone's parcels takes one point, a shared one too", function()
+	for _, m in ipairs({ { 50, 0, 30, 10 }, { 100, 30, 10, 0 } }) do
+		local G = edgeScene()
+		G.with({ id = 6, kind = "auto", node = 1000, radius = 300, parcels = {
+			{ use = "R", poly = { { 0, 0 }, { 100, 0 }, { 100, 60 }, { 0, 60 } } },
+			{ use = "C", poly = { { 100, 0 }, { 200, 0 }, { 200, 60 }, { 100, 60 } } } } })
+		eq(G.peek().selected, 6)
+		local x, y = G.at(m[1], m[2], 8, 8)
+		G.ev("Moved", x, y)
+		truthy(G.mark(), "marked")
+		G.twice(x, y)
+		eq(names(), "addPoint")
+		local p = sentCmds[1].param
+		if m[1] == 50 then closeTo(p.p[2], 0, 1e-6) else closeTo(p.p[1], 100, 1e-6) end
+		layerTeardown()
+	end
+end)
+
+test("edge: after the camera moves an edge is taken where it is drawn now, not where it was", function()
+	local G = edgeScene()
+	G.eye, G.center = CAMERAS.above[1], CAMERAS.above[2]
+	local x, y = G.at(50, 0)
+	G.ev("Moved", x, y)
+	eq(G.kind(), "edge", "the scene")
+	G.eye, G.center = { 150, 29, 800 }, { 150, 30, 0 }
+	local x2, y2 = G.at(50, 0)
+	truthy(math.abs(x2 - x) > 300, "the edge is elsewhere on the screen")
+	G.ev("Moved", x2, y2)
+	eq(G.kind(), "edge", "the new place"); truthy(G.mark(), "marked")
+	G.ev("Moved", x, y)
+	truthy(G.kind() ~= "edge", "the old place"); eq(G.mark(), nil)
+	layerTeardown()
+end)
+
+test("edge: after the zone changes its new edge takes the point, the old one is gone", function()
+	local G = edgeScene()
+	G.eye, G.center = CAMERAS.above[1], CAMERAS.above[2]
+	local x, y = G.at(50, 0)
+	G.ev("Moved", x, y)
+	eq(G.kind(), "edge", "the scene")
+	-- the edge at y = 0 goes 40 m down
+	G.with({ id = 6, kind = "N", poly = { { 0, -40 }, { 100, -40 }, { 100, 60 }, { 0, 60 } } })
+	eq(G.peek().selected, 6)
+	G.ev("Moved", x, y)
+	truthy(G.kind() ~= "edge", "the old edge"); eq(G.mark(), nil)
+	G.twice(G.at(50, -40))
+	eq(names(), "addPoint")
+	local p = sentCmds[1] and sentCmds[1].param or {}
+	eq(p.id, 6); eq(p.i, 1); eq(p.j, 2); closeTo(p.p[2], -40, 1e-6)
+	layerTeardown()
+end)
+
+test("edge: off the terrain no edge is taken", function()
+	local G = edgeScene()
+	G.noTerrain = true
+	G.ev("Moved", G.at(50, 0, 0, 5))
+	eq(G.kind(), nil); eq(G.mark(), nil)
+	layerTeardown()
+end)
+
+test("edge: ui.mouse runs the mouse's own way, ui.aim reads the edge, its mark and the zone let go", function()
+	local G = edgeScene()
+	local x, y = G.at(50, 0, 0, 10)
+	eq(G.ask("mouse", { type = "Moved", x = x, y = y }).result.consumed, false)
+	local a = G.peek().aim
+	eq(a.edge.a, 1); eq(a.edge.b, 2); eq(a.edge.by, "screen"); closeTo(a.edge.d, 10, 1)
+	closeTo(a.edge.p[2], 0, 1e-6); eq(a.edge.ok, true)
+	truthy(a.mark, "the mark is told")
+	x, y = G.at(50, 0, 0, 30)
+	for _, k in ipairs({ "Pressed", "Released", "Clicked" }) do G.ask("mouse", { type = k, x = x, y = y }) end
+	eq(G.peek().aim.lost, 6); eq(G.peek().selected, nil)
+	G.ask("mouse", { type = "Pressed", x = x, y = y })
+	eq(G.ask("mouse", { type = "DoubleClicked", x = x, y = y }).result.consumed, true)
+	eq(G.peek().selected, 6); eq(G.peek().aim.lost, nil)
+	layerTeardown()
 end)
 
 print(string.format("\n%d passed, %d failed", passes, failures))
