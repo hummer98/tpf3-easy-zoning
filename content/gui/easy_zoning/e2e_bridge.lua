@@ -158,6 +158,8 @@ function bridge.apply(u, op, a)
 		if a.shape ~= "rect" and a.shape ~= "poly" then return nil, "bad shape " .. tostring(a.shape) end
 		controller.setShape(c, a.shape)
 	elseif op == "snap" then
+		-- as the button: no change while auto-placing
+		if not controller.snapAllowed(c) then return nil, "snap not while auto-placing (pick or size)" end
 		controller.setSnap(c, a.on)
 	elseif op == "clear" then
 		-- as the button: no change while R, C or I is drawn

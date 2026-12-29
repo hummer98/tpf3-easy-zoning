@@ -5706,6 +5706,80 @@ test("controller pick: a town that has a zone is refused before the big read and
 	eq(toSize(c, { 3, 3 }), "size"); eq(c.made.ok, true); eq(c.whyTown, nil)
 end)
 
+-- a cross at the origin whose east street runs on through node 10 (two
+-- streets meet) to its end, node 1
+local function crossAndBend()
+	local f = nets.cross()
+	f.nodes[10] = { 200, 0 }
+	f.edges[1] = { id = 1, a = 0, b = 10 }
+	f.edges[#f.edges + 1] = { id = 11, a = 10, b = 1 }
+	return f
+end
+
+-- a player's click a little off the junction snaps to a point of the
+-- street, where no zone can ever be made: it must not end the picking
+test("controller pick: a click on a street's bend or end stays in pick; the next junction is sized and sent once", function()
+	local c = ctl.new(readersOf(fakeWorld(crossAndBend())))
+	ctl.setMode(c, "pick")
+	for _, x in ipairs({ { p = { 205, 5 }, node = 10 }, { p = { 395, 5 }, node = 1 } }) do
+		ctl.move(c, x.p)
+		eq(c.pickAt.node, x.node, "snapped to the street's point"); eq(c.why, "not_junction")
+		local shown = c.preview
+		local used, ev = ctl.click(c, x.p)
+		eq(used, true, "the click is the tool's"); eq(ev, nil); eq(c.sent, 0)
+		eq(c.mode, "pick", "node " .. x.node); eq(c.why, "not_junction", "the reason stays")
+		eq(c.preview, shown, "the preview stays"); eq(c.size, 300)
+	end
+	ctl.move(c, { 5, 5 }); eq(c.why, nil)
+	local used, ev = ctl.click(c, { 5, 5 })
+	eq(used, true); eq(ev, nil); eq(c.mode, "size"); eq(c.pickAt.node, 0)
+	used, ev = ctl.click(c, { 300, 0 })
+	eq(ev.name, E.add); eq(ev.param.node, 0); eq(ev.param.radius, 300)
+	eq(c.sent, 1); eq(c.mode, "idle")
+end)
+
+test("controller pick: right and Esc leave at once after a click that set nothing", function()
+	local c = ctl.new(readersOf(fakeWorld(crossAndBend())))
+	for _, leave in ipairs({ function() return ctl.right(c, { 205, 5 }, 20, 1) end, function() return ctl.back(c, 100) end }) do
+		eq(toSize(c, { 205, 5 }), "pick")
+		eq(leave(), true); eq(c.mode, "idle"); eq(c.pickAt, nil); eq(c.why, nil)
+	end
+	eq(c.sent, 0)
+end)
+
+-- a reason another size may take away goes on to size, as before; one that
+-- holds at every size does not
+test("controller pick: which refusals of the first build still set the centre", function()
+	local make = require(P .. "make.lua")
+	local build = make.build
+	local function tried(fn)
+		make.build = fn
+		local c = ctl.new(readersOf(fakeWorld()))
+		local ok, mode = pcall(toSize, c, { 1, 1 })
+		make.build = build
+		truthy(ok, tostring(mode))
+		eq(c.sent, 0)
+		return mode, c.why
+	end
+	for why, want in pairs({ no_commercial = "size", no_industrial = "size", empty = "size", degenerate = "size",
+			merge_failed = "size", not_junction = "pick", no_node = "pick", bad_input = "pick", other = "pick" }) do
+		local mode, got = tried(function(_, node) return { ok = false, why = why, node = node } end)
+		eq(mode, want, why); eq(got, why)
+	end
+	local mode, why = tried(function() error("a build that raises") end)
+	eq(mode, "pick", "a build that raises"); eq(why, "other")
+	eq((tried(build)), "size", "a made preview")
+	-- the same from the buildings of a real build
+	for use, want in pairs({ C = "no_commercial", I = "no_industrial" }) do
+		local w = fakeWorld()
+		for i = #w.buildings, 1, -1 do
+			if w.buildings[i].use == use then table.remove(w.buildings, i) end
+		end
+		local c = ctl.new(readersOf(w))
+		eq(toSize(c, { 1, 1 }), "size", want); eq(c.why, want)
+	end
+end)
+
 test("controller previewAt: the probe's preview on a controller of its own", function()
 	local w = fakeWorld()
 	local c = ctl.new(readersOf(w))
@@ -6889,6 +6963,35 @@ test("controller: clear cannot be changed while R, C or I is drawn; idle and N c
 	ctl.setMode(c, "pick"); eq(ctl.clearAllowed(c), true, "pick"); eq(ctl.setClear(c, false), false)
 end)
 
+-- picking and sizing always take the junction itself, whatever snap says:
+-- the toggle is grey there but enabled for its tooltip, as clear's
+test("controller: snap cannot be changed while auto-placing; it comes back as it was", function()
+	local c = ctl.new(readersOf(fakeWorld()))
+	for _, on in ipairs({ true, false }) do
+		ctl.setSnap(c, on)
+		ctl.setMode(c, "pick")
+		for _, mode in ipairs({ "pick", "size" }) do
+			if mode == "size" then toSize(c, { 1, 1 }) end
+			eq(c.mode, mode); eq(ctl.snapAllowed(c), false, mode)
+			eq(ctl.setSnap(c), on, mode .. ": a press changes nothing")
+			eq(ctl.setSnap(c, not on), on, mode .. ": nor does a value"); eq(c.snap, on)
+		end
+		ctl.cancel(c)
+		eq(c.mode, "idle"); eq(ctl.snapAllowed(c), true); eq(c.snap, on, "as before the picking")
+	end
+	-- after an add as well
+	toSize(c, { 1, 1 }); ctl.click(c, { 300, 0 })
+	eq(c.sent, 1); eq(c.mode, "idle"); eq(c.snap, false)
+	-- drawing and editing use it: a press changes it
+	for _, u in ipairs({ "R", "C", "I", "N" }) do
+		ctl.setMode(c, u); eq(ctl.snapAllowed(c), true, u)
+		eq(ctl.setSnap(c), true, u); eq(ctl.setSnap(c), false, u)
+	end
+	local e, _, _, nId = ctlWithZones()
+	ctl.select(e, nId); eq(e.mode, "edit")
+	eq(ctl.snapAllowed(e), true, "edit"); eq(ctl.setSnap(e), false); eq(ctl.setSnap(e), true)
+end)
+
 test("controller: clear now goes with the next N zone; the town at the junction goes with add", function()
 	local c = ctl.new(readersOf(fakeWorld()))
 	eq(c.clear, false, "off at first")
@@ -7239,7 +7342,7 @@ end
 test("strings: every key the window shows is in every language, with its fields; no 足す or 置く", function()
 	local text = stringsText()
 	local keys = { ctl.WHY_OTHER, ctl.WHY_TOWN_ANON, "EZ_CLEAR", "EZ_CLEAR_ONLY_N", "EZ_ZONE_TITLE", "EZ_USE_N",
-		"EZ_WAITING", "EZ_SIZE", "EZ_ADD", "EZ_ADD_AUTO", "EZ_SNAP", "EZ_REMOVE",
+		"EZ_WAITING", "EZ_SIZE", "EZ_ADD", "EZ_ADD_AUTO", "EZ_SNAP", "EZ_SNAP_ONLY_POINTS", "EZ_REMOVE",
 		"EZ_AUTO_CANCEL", "EZ_SHAPE_RECT", "EZ_SHAPE_POLY", "EZ_USE_R", "EZ_USE_C", "EZ_USE_I" }
 	for _, t in ipairs({ ctl.WHY, ctl.HINT, ctl.USE }) do
 		for _, k in pairs(t) do keys[#keys + 1] = k end
@@ -7260,7 +7363,10 @@ test("strings: every key the window shows is in every language, with its fields;
 	for _, f in ipairs({ { "EZ_CLEAR", "Remove the lots in the zone, finished buildings included (rebuilds the streets along it). Works only while time is running" },
 			{ "EZ_CLEAR", "区域の中の区画を、建ち終わった建物ごと消す（面する道路を作り直す）。時間が進んでいる間だけ動きます" },
 			{ "EZ_CLEAR_ONLY_N", "Only for a No building zone" },
-			{ "EZ_CLEAR_ONLY_N", "建設禁止の区域を描くときだけ選べます" } }) do
+			{ "EZ_CLEAR_ONLY_N", "建設禁止の区域を描くときだけ選べます" },
+			-- and snap's, while the auto placing goes on
+			{ "EZ_SNAP_ONLY_POINTS", "Only for clicking points and dragging points" },
+			{ "EZ_SNAP_ONLY_POINTS", "ポイントで描くときと、点をドラッグするときだけ有効になります" } }) do
 		truthy(text:find('"' .. f[1] .. '": "' .. f[2] .. '"', 1, true), f[1] .. ": " .. f[2])
 	end
 	-- the icon toggles show on and off by their look, as Town Zoning's: no
@@ -7526,6 +7632,31 @@ test("bridge: open, then pick, size, confirm and cancel through the controller",
 	r = ask("cancel"); eq(r.result.consumed, true); eq(r.result.ui.mode, "idle")
 	r = ask("cancel"); eq(r.result.consumed, false)
 	eq(#sent, 1)
+end)
+
+test("bridge: size is refused off a junction and pick goes on", function()
+	local u, ask, data, sent = fakeWindow()
+	ask("open")
+	-- the cross's east street ends at (400, 0)
+	local r = ask("pick", { p = { 398, 2 } }); eq(r.result.ui.why, "not_junction")
+	r = ask("size", { p = { 600, 0 } })
+	eq(r.ok, false); truthy(r.error:find("no junction picked (not_junction)", 1, true)); eq(u.ctl.mode, "pick")
+	r = ask("confirm"); eq(r.ok, false); eq(#sent, 0)
+	ask("pick", { p = { 5, 5 } })
+	r = ask("size", { p = { 250, 0 } }); eq(r.ok, true); eq(r.result.ui.mode, "size")
+end)
+
+test("bridge: snap is refused with a reason while auto-placing", function()
+	local u, ask, data, sent = fakeWindow()
+	ask("open")
+	eq(ask("snap", { on = false }).result.ui.snap, false, "idle")
+	ask("pick", { p = { 5, 5 } })
+	local r = ask("snap", { on = true })
+	eq(r.ok, false); truthy(r.error:find("snap not while auto-placing", 1, true)); eq(u.ctl.snap, false)
+	ask("size", { p = { 250, 0 } })
+	r = ask("snap"); eq(r.ok, false); eq(u.ctl.snap, false); eq(u.ctl.mode, "size")
+	ask("cancel")
+	eq(ask("snap", { on = true }).result.ui.snap, true, "idle again")
 end)
 
 -- an open while open is not pushed again (the

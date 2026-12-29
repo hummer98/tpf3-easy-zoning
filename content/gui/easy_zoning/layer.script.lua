@@ -4,9 +4,9 @@
 -- In the window, one row as Town Zoning's: under "Add zone" the two adds
 -- as one group of icon buttons, then snap and clear as icon toggles:
 --   * "Junction": the zones follow the mouse, snapped to the
---     nearest junction (pick); a click sets the centre, the mouse sets the
---     size (size), a second click adds the three zones. Right-click or Esc
---     cancels.
+--     nearest junction (pick); a click sets the centre (off a junction it
+--     sets nothing and the pick goes on), the mouse sets the size (size), a
+--     second click adds the three zones. Right-click or Esc cancels.
 --   * "No building": two clicks, the diagonal of an axis-aligned rectangle.
 --   * A click on a zone selects it (edit): its points are drawn; a press on
 --     one grabs it, a double-click on an edge adds a point, a right-click on
@@ -1379,11 +1379,10 @@ local function build()
 	-- One that cannot be pressed (pressable false here) stays enabled with
 	-- the class disabled, grey by layer.css.lua: a disabled button shows no
 	-- tooltip, one greyed by the class does (ToggleButton
-	-- [計測, 40456] and Button [計測, 40460]), and the tooltip
-	-- says why. It can still be pressed:
-	-- the caller's onClick must refuse the press itself (clear's
-	-- controller.setClear does), and the panel built again gives the
-	-- same value, which wins over the button's own state (builtin.lua
+	-- [計測, 40456] and Button [計測, 40460]), and the tooltip says why.
+	-- It can still be pressed: the caller's onClick must refuse the press
+	-- itself (controller.setSnap and setClear do), and the panel built
+	-- again gives the same value, which wins over the button's own state (builtin.lua
 	-- ToggleButton [ソース, 40464]), so it is not shown checked
 	local function toggle(name, path, on, onClick, pressable)
 		return builtin.ToggleButton{
@@ -1685,14 +1684,18 @@ local function build()
 		add(text(T("EZ_ADD"), "font-scale-body, hummer-easy-zoning-heading"))
 		add(useGroup(c, shown))
 		-- one row in the window's width (layer.css.lua). Clear only for N:
-		-- an R, C or I zone drawn clears nothing;
-		-- while it cannot be pressed its tooltip says why
+		-- an R, C or I zone drawn clears nothing. Snap not while
+		-- auto-placing: it always takes the junction. While one cannot be
+		-- pressed its tooltip says why
+		local snapOn = controller.snapAllowed(c)
+		shown.snapTip = snapOn and "EZ_SNAP" or "EZ_SNAP_ONLY_POINTS"
 		local clearOn = controller.clearAllowed(c)
 		shown.clearTip = clearOn and "EZ_CLEAR" or "EZ_CLEAR_ONLY_N"
 		add(row({
 			shapeGroup(c, shown),
 			gui_react_util.makeHorizontalSpacer(),
-			toggle(T("EZ_SNAP"), ICONS.snap, c.snap, function() controller.setSnap(c) end),
+			toggle(T(shown.snapTip), ICONS.snap, c.snap, function() controller.setSnap(c) end,
+				snapOn),
 			toggle(T(shown.clearTip), ICONS.clear, c.clear, function() controller.setClear(c) end,
 				clearOn),
 		}))

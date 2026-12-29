@@ -34,7 +34,8 @@ NAMES = ("Easy Zoning", "Town Zoning", "Smart Zoning")
 USES = ("EZ_USE_R", "EZ_USE_C", "EZ_USE_I", "EZ_USE_N")
 HINTS = ("EZ_HINT_IDLE", "EZ_HINT_PICK", "EZ_HINT_SIZE", "EZ_HINT_RECT",
          "EZ_HINT_POLY", "EZ_HINT_EDIT")
-TIPS = ("EZ_SNAP", "EZ_CLEAR", "EZ_CLEAR_ONLY_N", "EZ_TITLE")
+TIPS = ("EZ_SNAP", "EZ_SNAP_ONLY_POINTS", "EZ_CLEAR", "EZ_CLEAR_ONLY_N",
+        "EZ_TITLE")
 # font_scaling.css.lua: font-scale-body and -annotation, by the text size
 BODY = {"small": 14, "medium": 17, "large": 19}
 ANNOTATION = {"small": 12, "medium": 15, "large": 17}

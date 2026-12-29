@@ -7,6 +7,16 @@ All notable changes to Easy Zoning are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
+### Changed
+- Auto zone: a click on a road's bend or end no longer sets the center. The
+  reason stays, and you can click a junction right away without canceling
+  first.
+- Auto zone: the snap button is grey while you place, as snapping to a
+  junction is always on there. Its tooltip says when it can be used. It
+  comes back as you left it.
+
 ## [0.3.0] - 2026-12-28
 
 ### Changed

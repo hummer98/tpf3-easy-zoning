@@ -52,6 +52,11 @@ controller.WHY = {
 controller.WHY_TOWN_ANON = "EZ_WHY_TOWN_HAS_ZONE_ANON"
 controller.WHY_OTHER = "EZ_WHY_OTHER"
 
+-- the refusals of a pick's build that another size may take away: a click
+-- there still sets the centre. Any other (not_junction: two streets or
+-- fewer meet there) holds at every size
+local SIZABLE = { no_commercial = true, no_industrial = true, empty = true, degenerate = true, merge_failed = true }
+
 -- the hint under the buttons in each mode
 controller.HINT = {
 	idle = "EZ_HINT_IDLE",
@@ -211,7 +216,16 @@ local function revOf(c)
 	return z and tonumber(z.rev) or 0
 end
 
+-- whether the snap toggle can be changed now: not while auto-placing (pick
+-- and size), which always takes the junction itself. As with clear below,
+-- the toggle stays enabled there for its tooltip, so the guard is here
+function controller.snapAllowed(c)
+	return c.mode ~= "pick" and c.mode ~= "size"
+end
+
+-- Refused (left as it is) while snapAllowed is false
 function controller.setSnap(c, on)
+	if not controller.snapAllowed(c) then return c.snap end
 	if on == nil then on = not c.snap end
 	c.snap = on == true
 	return c.snap
@@ -863,9 +877,11 @@ function controller.click(c, p, reach, edgeReach, hit, edge)
 	if not q then return refuse(c, "bad_point") end
 	if c.mode == "pick" then
 		pickMove(c, q)
-		local at = c.pickAt
-		-- only a snapped junction of a free town sets the centre
-		if not at or at.taken then return true end
+		local at, m = c.pickAt, c.made
+		-- only a snapped junction of a free town sets the centre; off one
+		-- the picking goes on, its reason shown, so the player clicks again
+		if not at or at.taken or not m then return true end
+		if not m.ok and not SIZABLE[m.why] then return true end
 		c.mode = "size"
 		return true
 	end

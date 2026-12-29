@@ -3946,6 +3946,50 @@ test("layer: the window has the primary Auto zone, the four uses with swatches, 
 	layerTeardown()
 end)
 
+-- snap while the auto placing goes on, as clear while R, C or I is drawn:
+-- grey by the class, enabled for the tooltip that says why
+test("layer: snap is grey with its reason while picking and sizing, and a press keeps it", function()
+	local G = layerSetup()
+	G.tree.children[1].onValueChange(1)
+	G.render()
+	for _, f in ipairs(G.R.mounts) do f() end
+	local function snapNow()
+		local t = paddedBox(G.render()).children[4].children[3]
+		return t, G.ask("view").result.ui.buttons.snapTip
+	end
+	local function usable(what)
+		local t, tip = snapNow()
+		eq(classList(t.meta.class), "hummer-easy-zoning-toggle", what .. ": not grey"); eq(t.meta.enabled, true)
+		eq(t.content.meta.tooltip, "EZ_SNAP", what); eq(tip, "EZ_SNAP", what)
+	end
+	for _, on in ipairs({ true, false }) do
+		if G.peek().snap ~= on then buttonOf(G.render(), "EZ_SNAP").onClick() end
+		eq(G.peek().snap, on)
+		usable("idle")
+		for _, mode in ipairs({ "pick", "size" }) do
+			local r = G.ask(mode, { p = mode == "pick" and { 5, 5 } or { 250, 0 } })
+			eq(r.ok, true, r.error)
+			eq(G.peek().mode, mode)
+			local t, tip = snapNow()
+			eq(classList(t.meta.class), "hummer-easy-zoning-toggle|disabled", mode .. ": grey by the class")
+			eq(t.meta.enabled, true, mode .. ": enabled, for the tooltip")
+			eq(t.content.meta.tooltip, "EZ_SNAP_ONLY_POINTS", mode); eq(tip, "EZ_SNAP_ONLY_POINTS", mode)
+			eq(t.value, on and 1 or 0, mode .. ": shown as it was set")
+			buttonOf(G.render(), "EZ_SNAP_ONLY_POINTS").onClick()
+			eq(G.peek().snap, on, mode .. ": a press keeps it")
+			eq(snapNow().value, on and 1 or 0, mode .. ": drawn as before")
+			-- clear is not used up by it
+			eq(classList(paddedBox(G.render()).children[4].children[4].meta.class), "hummer-easy-zoning-toggle", mode .. ": clear not grey")
+		end
+		G.ask("cancel")
+		usable("idle again"); eq(G.peek().snap, on, "comes back as it was")
+	end
+	for _, u in ipairs({ "R", "C", "I", "N" }) do
+		G.ask("mode", { mode = u }); usable(u)
+	end
+	layerTeardown()
+end)
+
 test("layer: the zone window has its type's picture and Town Zoning's secondary delete with a red trash bin, bottom right", function()
 	local G = zoneScene()
 	G.click(50, 30)

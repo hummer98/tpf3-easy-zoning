@@ -125,10 +125,10 @@ function data()
 	a("ToggleButton!hummer-easy-zoning-toggle!checked", { borderColor = none })
 	a("ToggleButton!hummer-easy-zoning-toggle!checked:hover", { borderColor = none })
 	a("ToggleButton!hummer-easy-zoning-toggle!checked:active", { borderColor = none })
-	-- clear while R, C or I is drawn (layer.script.lua toggle): enabled for
-	-- its tooltip, with the class disabled, grey as vanilla greys a
-	-- disabled ToggleButton (builtin.css.lua 243-274: NeutralMedium #808080
-	-- ground, NeutralLight #b3b3b3 when checked, the icon NeutralDark;
+	-- clear while R, C or I is drawn, snap while auto-placing
+	-- (layer.script.lua toggle): enabled for its tooltip, with the class
+	-- disabled, grey as vanilla greys a disabled ToggleButton
+	-- (builtin.css.lua 243-274: NeutralMedium #808080 ground, NeutralLight #b3b3b3 when checked, the icon NeutralDark;
 	-- vanilla sets no border there, ours stays NeutralDark off, none on as
 	-- the other states). The same with the pointer on it or
 	-- pressing it: it is enabled, so vanilla's and our :hover and :active
