@@ -1151,6 +1151,52 @@ test("assign: share mode compares shares, not amounts", function()
 	eq(r.uses[3], "I")
 end)
 
+-- 19: the way the player chose (turned or swapped in the preview)
+test("assign: four turns and two swaps come back; commercial and industrial stay neighbours; the swap leaves the houses", function()
+	for o = 1, 8 do
+		local way = assign.OPTIONS[o]
+		local seen, k = {}, o
+		for _ = 1, 4 do
+			k = assign.rotate(k)
+			truthy(k and not seen[k], "turn of " .. o)
+			seen[k] = true
+			local w = assign.OPTIONS[k]
+			eq((w.com - w.ind) % 4 == 1 or (w.ind - w.com) % 4 == 1, true, "neighbours, turned from " .. o)
+			eq((w.ind - w.com) % 4, (way.ind - way.com) % 4, "a turn does not mirror")
+		end
+		eq(k, o)
+		-- one turn is one parcel on
+		eq(assign.OPTIONS[assign.rotate(o)].com, way.com % 4 + 1)
+		local s = assign.swap(o)
+		eq(assign.OPTIONS[s].com, way.ind); eq(assign.OPTIONS[s].ind, way.com)
+		eq(assign.swap(s), o)
+	end
+	for _, bad in ipairs({ 0, 9, 1.5, "1", 0 / 0, {}, false }) do
+		eq(assign.rotate(bad), nil); eq(assign.swap(bad), nil); eq(assign.option(bad), nil)
+	end
+	eq(assign.rotate(nil), nil); eq(assign.swap(nil), nil)
+end)
+
+test("assign: a chosen way is taken against the buildings, without their reasons; a refusal and no such number are as before", function()
+	local counts = { c(10, 0, 0), c(0, 30, 0), c(0, 0, 20), c(5, 0, 0) }
+	local auto = assign.assign(counts, { mode = "amount" })
+	eq(auto.pick.chosen, nil); truthy(auto.why[1].rule)
+	for o = 1, 8 do
+		local r = assign.assign(counts, { mode = "amount", option = o })
+		local w = assign.OPTIONS[o]
+		eq(r.reason, nil); eq(r.uses[w.com], "C"); eq(r.uses[w.ind], "I")
+		eq(r.uses[r.pick.res[1]], "R"); eq(r.uses[r.pick.res[2]], "R")
+		eq(r.pick.option, o); eq(r.pick.chosen, true); eq(r.pick.score, nil); eq(r.scores, nil)
+		for i = 1, 4 do eq(r.why[i].rule, nil); eq(r.why[i].tie, nil); eq(r.why[i].res, counts[i].res); truthy(r.why[i].share) end
+	end
+	for _, bad in ipairs({ 0, 9, "3", 2.5, {} }) do
+		local r = assign.assign(counts, { mode = "amount", option = bad })
+		eq(r.pick.option, auto.pick.option); eq(r.pick.chosen, nil); eq(r.pick.score, auto.pick.score)
+	end
+	eq(assign.assign({ c(1, 0, 0), c(1, 1, 0), c(0, 0, 0), c(0, 0, 0) }, { option = 3 }).reason, "no_industrial")
+	eq(assign.assign({ c(0, 0, 0), c(0, 0, 0), c(0, 0, 0), c(0, 0, 0) }, { option = 3 }).reason, "empty")
+end)
+
 test("assign: count buildings into parcels by capacity and by number", function()
 	local polys = {
 		{ { 0, 0 }, { 10, 0 }, { 10, 10 }, { 0, 10 } },
@@ -2199,6 +2245,63 @@ test("game.addAuto: merge_failed makes no zone", function()
 	end)
 	split.mergeParcels = real
 	if not ok then error(err, 0) end
+end)
+
+test("make: a chosen way gives those three zones at a junction and off one; left out the same as ever", function()
+	local make = require(P .. "make.lua")
+	local w = fakeWorld()
+	local net = w.readNet(0, 0, 500)
+	local function at(o) return make.build(net, 0, 300, w.buildings, nil, o) end
+	local function free(o) return make.buildAt({ 0, 0 }, 0.3, 300, w.buildings, o) end
+	for name, f in pairs({ junction = at, free = free }) do
+		local auto = f(nil)
+		eq(auto.ok, true, name); eq(auto.plan.pick.chosen, nil, name)
+		eq(game.encode(f(99).parts), game.encode(auto.parts), name .. ": no such way is none")
+		truthy(auto.parts[2].rule, name)
+		for o = 1, 8 do
+			local m = f(o)
+			local way = assign.OPTIONS[o]
+			eq(m.ok, true, name .. o); eq(#m.parts, 3); eq(m.plan.pick.option, o)
+			eq(m.parts[1].use .. m.parts[2].use .. m.parts[3].use, "RCI")
+			eq(game.encode(m.parts[2].poly), game.encode(m.parcels[way.com]), name .. o)
+			eq(game.encode(m.parts[3].poly), game.encode(m.parcels[way.ind]), name .. o)
+			-- the borders are the split's, the numbers what stands there
+			eq(game.encode(m.parcels), game.encode(auto.parcels))
+			eq(m.parts[2].count.com, m.counts.cap[way.com].com); truthy(m.parts[2].share)
+			eq(m.parts[2].rule, nil); eq(m.parts[3].tie, nil)
+		end
+	end
+	eq(make.build(net, 1, 300, w.buildings, nil, 3).why, "not_junction")
+	eq(make.build(net, 0, 300, {}, nil, 3).why, "empty")
+end)
+
+test("game.addAuto: option makes the way chosen in the preview, at a junction and off one; a broken one is none", function()
+	local make = require(P .. "make.lua")
+	local function polys(s)
+		local out = {}
+		for _, z in ipairs(s.zones) do out[#out + 1] = { z.parcels[1].use, z.parcels[1].poly } end
+		return game.encode(out)
+	end
+	local function made(m)
+		local out = {}
+		for _, p in ipairs(m.parts) do out[#out + 1] = { p.use, p.poly } end
+		return game.encode(out)
+	end
+	for o = 1, 8 do
+		local s, w = zones.newState(), fakeWorld()
+		eq(game.handle(s, E.add, { node = 0, radius = 300, option = o }, w).ok, true)
+		eq(polys(s), made(make.build(w.readNet(0, 0, 500), 0, 300, w.buildings, nil, o)))
+		s = zones.newState()
+		eq(game.handle(s, E.add, { free = { 0, 0 }, angle = 0.3, radius = 300, option = o }, w).ok, true)
+		eq(polys(s), made(make.buildAt({ 0, 0 }, 0.3, 300, w.buildings, o)))
+	end
+	local plain = zones.newState()
+	game.handle(plain, E.add, { node = 0, radius = 300 }, fakeWorld())
+	for _, bad in ipairs({ 0, 9, "x", { 1 }, 0 / 0, userdata() }) do
+		local s = zones.newState()
+		eq(game.handle(s, E.add, { node = 0, radius = 300, option = bad }, fakeWorld()).ok, true)
+		eq(polys(s), polys(plain))
+	end
 end)
 
 test("game.addAuto: the cost of one auto zone is kept in build and in last (radius, read, counts, times)", function()
@@ -3601,6 +3704,142 @@ test("patrol: what has become right while it waits is not sent: the zone gone, m
 		w.run(s, 60)
 		eq(#w.sends, way == "none" and 12 or game.WATCH_MAX, way)
 		eq(patrol.counts(s).pending, 0, way)
+	end
+end)
+
+-- 19: the type of a zone changed after it was made
+local function shapeOf(z)
+	return game.encode({ z.kind, z.group, z.town, z.node, z.rev, z.radius, z.angle, zones.polysOf(z) })
+end
+
+test("game.setUse: the six changes, the shape and the rest the same, the buildings' reasons gone, a second change taken", function()
+	for _, from in ipairs({ "R", "C", "I" }) do
+		for _, to in ipairs({ "R", "C", "I" }) do
+			local s, w = zones.newState(), townWorld()
+			local z = drawn(s, w, from, 0, 0, 200, 200)
+			z.parcels[1].rule, z.parcels[1].tie, z.group, z.town = "count", true, 4, 7
+			local shape, rev, n = shapeOf(z), s.revision, #s.zones
+			local last = game.handle(s, E.setUse, { id = z.id, use = to }, w)
+			eq(last.ok, true); eq(last.id, z.id); eq(last.use, to)
+			eq(z.parcels[1].use, to); eq(shapeOf(z), shape); eq(#s.zones, n)
+			eq(last.same, from == to and true or nil)
+			eq(s.revision, rev + (from == to and 0 or 1), "drawn again only for a change")
+			eq(z.useSet, from ~= to and true or nil)
+			eq(zones.summary(s)[1].useSet, z.useSet); eq(zones.summary(s)[1].uses[1], to)
+			eq(z.parcels[1].rule, from == to and "count" or nil); eq(z.parcels[1].tie, from == to and true or nil)
+			eq(game.encode(game.shapes(s)[1].color), game.encode(game.color(to)))
+		end
+	end
+	-- twice in a row, and with an edit that was on its way
+	local s, w = zones.newState(), townWorld()
+	local z = drawn(s, w, "R", 0, 0, 200, 200)
+	local rev = z.rev
+	eq(game.handle(s, E.setUse, { id = z.id, use = "C" }, w).ok, true)
+	eq(game.handle(s, E.setUse, { id = z.id, use = "I" }, w).ok, true)
+	eq(game.handle(s, E.move, { id = z.id, i = 3, p = { 210, 210 }, rev = rev }, w).ok, true)
+	eq(z.parcels[1].use, "I"); eq(z.useSet, true)
+end)
+
+test("game.setUse: an old zone of four parcels takes the type in all; only one that has it everywhere is left", function()
+	local s, w = zones.newState(), townWorld()
+	local z = drawn(s, w, "R", 0, 0, 200, 200)
+	z.parcels = {}
+	for k, u in ipairs({ "R", "C", "R", "I" }) do
+		z.parcels[k] = { use = u, rule = "count", poly = box(k * 300, 0, k * 300 + 200, 200) }
+	end
+	local shape = shapeOf(z)
+	eq(game.handle(s, E.setUse, { id = z.id, use = "R" }, w).same, nil)
+	for k = 1, 4 do eq(z.parcels[k].use, "R"); eq(z.parcels[k].rule, nil) end
+	eq(shapeOf(z), shape)
+	eq(game.handle(s, E.setUse, { id = z.id, use = "R" }, w).same, true)
+end)
+
+test("game.setUse: refused with nothing changed: no such zone, a no building zone, N, a use not known, a broken zone", function()
+	local s, w = zones.newState(), townWorld()
+	local z = drawn(s, w, "R", 0, 0, 200, 200)
+	local n = drawn(s, w, "N", 500, 0, 700, 200)
+	local before, rev = game.encode(s.zones), s.revision
+	for _, p in ipairs({
+		{ { id = 99, use = "C" }, "no_zone" }, { { use = "C" }, "no_zone" }, { { id = {}, use = "C" }, "no_zone" },
+		{ { id = n.id, use = "C" }, "bad_use" }, { { id = z.id, use = "N" }, "bad_use" },
+		{ { id = z.id, use = "X" }, "bad_use" }, { { id = z.id }, "bad_use" }, { { id = z.id, use = userdata() }, "bad_use" },
+	}) do
+		local last = game.handle(s, E.setUse, p[1], w)
+		eq(last.ok, false); eq(last.why, p[2])
+		eq(game.encode(s.zones), before); eq(s.revision, rev)
+	end
+	z.parcels = nil
+	eq(game.handle(s, E.setUse, { id = z.id, use = "C" }, w).why, "no_zone")
+end)
+
+test("patrol: a changed type leaves what was finished before, also under an overlapping zone; sites and new ones go by the new type", function()
+	for _, again in ipairs({ false, true }) do
+		for _, saved in ipairs({ false, true }) do
+			local s, w = zones.newState(), townWorld()
+			local old = w.add(50, 50, "R", 48000)
+			-- of a third type, so that no building here is right for its sake
+			local below = drawn(s, w, "I", 0, 0, 400, 400)
+			local z = drawn(s, w, "R", 0, 0, 200, 200)
+			w.run(s, 10)
+			-- right under the type of its time, finished since
+			local done = w.add(60, 50, "R", w.now, { scaffold = 200 })
+			w.run(s, 30)
+			eq(#w.sends, 0)
+			local siteR = w.add(70, 50, "R", w.now, { scaffold = 200000 })
+			local siteC = w.add(80, 50, "C", w.now, { scaffold = 200000 })
+			game.handle(s, E.setUse, { id = z.id, use = "C" }, w)
+			if saved then s = zones.load(s) end
+			w.run(s, 40)
+			eq(w.sentIds(), tostring(siteR.entity), "the site of the old type goes, that of the new stays")
+			local lateR = w.add(90, 50, "R", w.now, { scaffold = 0 })
+			local lateC = w.add(100, 50, "C", w.now, { scaffold = 0 })
+			w.run(s, 40)
+			eq(#w.sends, 2); eq(w.sends[2].e, lateR.entity)
+			truthy(w.byId(old.entity) and w.byId(done.entity) and w.byId(siteC.entity) and w.byId(lateC.entity))
+			if again then
+				-- back: what was right as commercial and is finished stays
+				w.gone(siteC)
+				game.handle(s, E.setUse, { id = z.id, use = "R" }, w)
+				if saved then s = zones.load(s) end
+				w.run(s, 60)
+				eq(#w.sends, 2); truthy(w.byId(lateC.entity))
+				-- and the zone below, taken alone, does not hold it either
+				game.handle(s, E.remove, { id = z.id }, w)
+				w.run(s, 60)
+				eq(#w.sends, 2); truthy(w.byId(lateC.entity))
+			end
+			eq(#below.parcels, 1)
+		end
+	end
+end)
+
+test("patrol: a wrong one that waited to go is right after the change and stays", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	local z = drawn(s, w, "R", 0, 0, 400, 400)
+	w.run(s, 10)
+	for k = 1, 12 do w.add(200 + 10 * k, 300, "C", w.now, { scaffold = 0 }) end
+	while #w.sends == 0 do w.run(s, 0.2) end
+	eq(#w.sends, game.WATCH_MAX)
+	game.handle(s, E.setUse, { id = z.id, use = "C" }, w)
+	w.run(s, 60)
+	eq(#w.sends, game.WATCH_MAX); eq(patrol.counts(s).pending, 0)
+end)
+
+test("patrol: a wrong one finished before any look at it goes, though the type changes first", function()
+	for _, since in ipairs({ 0, 0.2, 1, 3 }) do
+		local s, w = zones.newState(), townWorld()
+		local old = w.add(50, 50, "R", 48000)
+		local z = drawn(s, w, "R", 0, 0, 400, 400)
+		w.run(s, 10)
+		-- finished at once; neither type allows it
+		local wrong = w.add(200, 300, "C", w.now, { scaffold = 0 })
+		if since > 0 then w.run(s, since) end
+		eq(#w.sends, 0, since .. " s: not seen yet")
+		truthy(game.handle(s, E.setUse, { id = z.id, use = "I" }, w).ok)
+		w.run(s, 60)
+		eq(w.sentIds(), tostring(wrong.entity), since .. " s after it was finished")
+		truthy(w.byId(old.entity))
 	end
 end)
 
@@ -5670,16 +5909,14 @@ test("controller pick: a small read per move; the big read and a build only when
 	local sh = ctl.shapes(c)
 	eq(#sh, #c.made.parts); eq(sh[1].key, "z1")
 	for _, x in ipairs(sh) do truthy(x.color and #x.poly >= 3, x.key) end
-	-- out of SNAP_M: no junction, nothing drawn, a click sends nothing
+	-- out of SNAP_M: the place itself is the centre
 	ctl.move(c, { 100, 100 })
-	eq(c.why, "no_node"); eq(c.made, nil); eq(#ctl.shapes(c), 0)
-	local used, ev = ctl.click(c, { 100, 100 })
-	eq(used, true, "consumed: the click is the tool's"); eq(ev, nil); eq(c.mode, "pick"); eq(c.sent, 0)
+	eq(c.why, nil); eq(c.rebuilt, 2); eq(c.pickAt.free, true); eq(c.preview.node, nil)
 	-- back on the junction: built again
-	ctl.move(c, { 5, 5 }); eq(c.rebuilt, 2)
+	ctl.move(c, { 5, 5 }); eq(c.rebuilt, 3)
 	-- the preview the probe reads: plain, the uses of the four parcels
 	local v = ctl.view(c)
-	eq(v.preview.node, 0); eq(#v.preview.uses, 4); eq(v.rebuilt, 2)
+	eq(v.preview.node, 0); eq(#v.preview.uses, 4); eq(v.rebuilt, 3)
 	local n = { R = 0, C = 0, I = 0 }
 	for _, u in ipairs(v.preview.uses) do n[u] = (n[u] or 0) + 1 end
 	eq(n.R, 2); eq(n.C, 1); eq(n.I, 1)
@@ -5716,20 +5953,18 @@ local function crossAndBend()
 	return f
 end
 
--- a player's click a little off the junction snaps to a point of the
--- street, where no zone can ever be made: it must not end the picking
-test("controller pick: a click on a street's bend or end stays in pick; the next junction is sized and sent once", function()
+-- where fewer than three streets meet, the place clicked is the centre,
+-- not the street's point near it
+test("controller pick: a click on a street's bend or end sets the centre there; the next junction is sized and sent once", function()
 	local c = ctl.new(readersOf(fakeWorld(crossAndBend())))
-	ctl.setMode(c, "pick")
-	for _, x in ipairs({ { p = { 205, 5 }, node = 10 }, { p = { 395, 5 }, node = 1 } }) do
-		ctl.move(c, x.p)
-		eq(c.pickAt.node, x.node, "snapped to the street's point"); eq(c.why, "not_junction")
-		local shown = c.preview
-		local used, ev = ctl.click(c, x.p)
-		eq(used, true, "the click is the tool's"); eq(ev, nil); eq(c.sent, 0)
-		eq(c.mode, "pick", "node " .. x.node); eq(c.why, "not_junction", "the reason stays")
-		eq(c.preview, shown, "the preview stays"); eq(c.size, 300)
+	for i, p in ipairs({ { 205, 5 }, { 395, 5 } }) do
+		ctl.setMode(c, "pick"); ctl.move(c, p)
+		eq(c.pickAt.node, nil, "not the street's point"); eq(c.pickAt.center[1], p[1]); eq(c.pickAt.center[2], p[2])
+		local used, ev = ctl.click(c, p)
+		eq(used, true, "the click is the tool's"); eq(ev, nil); eq(c.sent, 0); eq(c.mode, "size")
+		ctl.back(c, 100 * i); eq(c.mode, "idle")
 	end
+	ctl.setMode(c, "pick")
 	ctl.move(c, { 5, 5 }); eq(c.why, nil)
 	local used, ev = ctl.click(c, { 5, 5 })
 	eq(used, true); eq(ev, nil); eq(c.mode, "size"); eq(c.pickAt.node, 0)
@@ -5740,6 +5975,9 @@ end)
 
 test("controller pick: right and Esc leave at once after a click that set nothing", function()
 	local c = ctl.new(readersOf(fakeWorld(crossAndBend())))
+	-- a town that has its zones takes no centre
+	c.townAt = function() return 17 end
+	ctl.setZones(c, { { id = 1, kind = "auto", town = 17 } })
 	for _, leave in ipairs({ function() return ctl.right(c, { 205, 5 }, 20, 1) end, function() return ctl.back(c, 100) end }) do
 		eq(toSize(c, { 205, 5 }), "pick")
 		eq(leave(), true); eq(c.mode, "idle"); eq(c.pickAt, nil); eq(c.why, nil)
@@ -5788,7 +6026,8 @@ test("controller previewAt: the probe's preview on a controller of its own", fun
 	eq(pv.made.ok, true); eq(pv.why, nil, "made: no why")
 	eq(c.mode, "idle"); eq(c.rebuilt, 0); eq(c.preview, nil, "the window's state is left alone")
 	eq(ctl.previewAt(c, { "x" }).why, "bad_point")
-	eq(ctl.previewAt(c, { 500, 500 }).why, "no_node")
+	pv = ctl.previewAt(c, { 500, 500 })
+	eq(pv.free, true); eq(pv.center[1], 500); eq(pv.node, nil, "off the junctions: the place itself")
 	eq(ctl.previewAt(c, { 2, 2 }).radius, 300, "without r: the default size")
 end)
 
@@ -6066,14 +6305,197 @@ test("controller size: a size that makes nothing shows the grey square and sends
 	eq(used, true); eq(ev, nil); eq(c.mode, "size", "another size may make the zones"); eq(c.sent, 0)
 end)
 
+-- 19: Ctrl turns the preview, Shift swaps commercial and industrial
+local function partsOf(m)
+	local out = {}
+	for _, p in ipairs(m.parts) do out[#out + 1] = { p.use, p.poly } end
+	return game.encode(out)
+end
+
+test("controller size: a turn and a swap change the preview, stay over sizes, and the zones made are the preview's (junction and free)", function()
+	for _, centre in ipairs({ { 0, 0 }, { 100, 100 } }) do
+		local s, w = zones.newState(), fakeWorld()
+		local c = ctl.new(readersOf(w))
+		eq(toSize(c, centre), "size")
+		ctl.move(c, { centre[1] + 300, centre[2] })
+		eq(c.made.ok, true, c.why); eq(c.option, nil); eq(c.preview.chosen, false)
+		local first = c.made.plan.pick.option
+		eq(c.preview.option, first)
+		local reads, before, made = #w.netR + #w.buildR, partsOf(c.made), c.made
+		eq(ctl.turn(c, "rotate"), true)
+		eq(c.option, assign.rotate(first)); eq(c.preview.option, c.option); eq(c.preview.chosen, true)
+		truthy(c.made ~= made and partsOf(c.made) ~= before, "another preview to draw")
+		eq(ctl.turn(c, "swap"), true)
+		local want = assign.swap(assign.rotate(first))
+		eq(c.option, want)
+		eq(#w.netR + #w.buildR, reads, "streets and buildings are not read again")
+		-- another size keeps the way
+		ctl.move(c, { centre[1] + 400, centre[2] })
+		eq(c.size, 400); eq(c.made.plan.pick.option, want); eq(ctl.view(c).preview.option, want)
+		eq(ctl.view(c).option, want); eq(ctl.view(c).preview.chosen, true)
+		local shown = partsOf(c.made)
+		local used, ev = ctl.click(c, { centre[1] + 400, centre[2] })
+		eq(used, true); eq(ev.name, E.add); eq(ev.param.option, want)
+		eq(game.handle(s, ev.name, ev.param, w).ok, true)
+		local out = {}
+		for _, z in ipairs(s.zones) do out[#out + 1] = { z.parcels[1].use, z.parcels[1].poly } end
+		eq(game.encode(out), shown)
+		-- the next one is the buildings' again
+		eq(c.option, nil)
+		toSize(c, centre); ctl.move(c, { centre[1] + 300, centre[2] })
+		eq(c.preview.option, first); eq(c.preview.chosen, false)
+	end
+end)
+
+test("controller size: no key pressed sends no option; cancel, back, another mode and a selection forget the way", function()
+	local c = ctlWithZones()
+	c.zones = {}
+	toSize(c, { 0, 0 }); ctl.move(c, { 300, 0 })
+	local _, ev = ctl.click(c, { 300, 0 })
+	eq(ev.param.option, nil)
+	for name, leave in pairs({ cancel = ctl.cancel, close = ctl.close,
+		other = function(x) ctl.setMode(x, "R") end, select = function(x) ctl.select(x, 1) end,
+		right = function(x) ctl.right(x, { 300, 0 }, 20, 1) end }) do
+		ctl.setMode(c, "idle")
+		toSize(c, { 0, 0 }); ctl.move(c, { 300, 0 })
+		eq(ctl.turn(c, "rotate"), true, name); truthy(c.option, name)
+		leave(c)
+		eq(c.option, nil, name); eq(ctl.turn(c, "rotate"), false, name); eq(ctl.tip(c), false, name)
+	end
+end)
+
+test("controller size: a waiting size is built with the turn; four turns come back", function()
+	local t = 0
+	local w = fakeWorld()
+	local c = ctl.new(readersOf(w, { clock = function() return t end }))
+	toSize(c, { 0, 0 }); ctl.move(c, { 300, 0 })
+	ctl.move(c, { 1200, 0 })
+	truthy(c.pending)
+	eq(ctl.turn(c, "rotate"), true)
+	eq(c.pending, nil); eq(c.madeSize, 1200); eq(c.made.plan.pick.chosen, true)
+	eq(ctl.settle(c), false)
+	local at = c.option
+	for _ = 1, 4 do eq(ctl.turn(c, "rotate"), true) end
+	eq(c.option, at)
+	eq(ctl.turn(c, "mirror"), false); eq(ctl.turn(c, nil), false); eq(c.option, at)
+	eq(ctl.turn(nil, "rotate"), false); eq(ctl.keys(nil, true, true), false); eq(ctl.tip(nil), false)
+end)
+
+test("controller keys: a held key counts once, one held on the way into size not before it is let go, none outside size", function()
+	local c = ctl.new(readersOf(fakeWorld()))
+	eq(ctl.keys(c, true, true), false, "idle")
+	ctl.setMode(c, "pick"); ctl.move(c, { 0, 0 })
+	eq(ctl.keys(c, true, false), false, "pick")
+	toSize(c, { 0, 0 }); ctl.move(c, { 300, 0 })
+	local first = c.preview.option
+	eq(ctl.keys(c, true, false), false, "held since before"); eq(ctl.keys(c, true, false), false)
+	eq(c.option, nil)
+	eq(ctl.keys(c, false, false), false)
+	eq(ctl.keys(c, true, false), true); eq(ctl.keys(c, true, false), false); eq(ctl.keys(c, true, false), false)
+	eq(c.option, assign.rotate(first))
+	eq(ctl.keys(c, true, true), true, "Shift while Ctrl is held"); eq(c.option, assign.swap(assign.rotate(first)))
+	eq(ctl.keys(c, false, true), false)
+	-- a key that cannot be read is not pressed
+	eq(ctl.keys(c, nil, nil), false); eq(ctl.keys(c, 1, "x"), false)
+	eq(ctl.keys(c, true, false), true)
+	-- the next centre starts afresh: still held, it does not turn
+	ctl.click(c, { 300, 0 })
+	toSize(c, { 0, 0 }); ctl.move(c, { 300, 0 })
+	eq(ctl.keys(c, true, false), false); eq(c.option, nil)
+end)
+
+test("controller size: where nothing is made for want of a use the keys do nothing and no tip shows", function()
+	local w = fakeWorld()
+	w.buildings = { { entity = 1, x = 150, y = 150, use = "R", cap = 40 } }
+	local c = ctl.new(readersOf(w))
+	toSize(c, { 0, 0 }); ctl.move(c, { 300, 0 })
+	eq(c.mode, "size"); eq(c.why, "no_commercial")
+	local made = c.made
+	eq(ctl.keys(c, false, false), false); eq(ctl.keys(c, true, true), false)
+	eq(ctl.turn(c, "rotate"), false); eq(c.made, made); eq(c.option, nil); eq(ctl.tip(c), false)
+end)
+
+test("controller size: a way whose homes do not merge is passed over; from one Ctrl goes on, Shift stays; none leaves it as it was", function()
+	local real = split.mergeParcels
+	local ok, err = pcall(function()
+		local w = fakeWorld()
+		local c = ctl.new(readersOf(w))
+		toSize(c, { 0, 0 }); ctl.move(c, { 300, 0 })
+		eq(ctl.tip(c), true)
+		local first = c.preview.option
+		local parcels = c.made.parcels
+		-- the ways not in good cannot merge: told by the pair of homes
+		local good
+		local function key(a, b)
+			local x, y = game.encode(a), game.encode(b)
+			return x < y and x .. y or y .. x
+		end
+		split.mergeParcels = function(a, b)
+			for o in pairs(good) do
+				local way, res = assign.OPTIONS[o], {}
+				for i = 1, 4 do if i ~= way.com and i ~= way.ind then res[#res + 1] = parcels[i] end end
+				if key(res[1], res[2]) == key(a, b) then return real(a, b) end
+			end
+			return nil, "gap"
+		end
+		local two = assign.rotate(assign.rotate(first))
+		good = { [first] = true, [two] = true }
+		eq(ctl.turn(c, "rotate"), true); eq(c.option, two); eq(c.made.ok, true)
+		-- none but the present one
+		good = { [two] = true }
+		local made, pv = c.made, c.preview
+		eq(ctl.turn(c, "rotate"), false)
+		eq(c.option, two); eq(c.made, made); eq(c.preview, pv); eq(c.why, nil)
+		-- the buildings' own way does not merge
+		good = { [two] = true }
+		ctl.cancel(c); toSize(c, { 0, 0 }); ctl.move(c, { 300, 0 })
+		eq(c.why, "merge_failed"); eq(ctl.tip(c), true, "the way out is shown"); eq(c.preview.option, first)
+		made = c.made
+		eq(ctl.turn(c, "swap"), false); eq(c.option, nil); eq(c.made, made); eq(c.why, "merge_failed")
+		eq(ctl.turn(c, "rotate"), true); eq(c.option, two); eq(c.why, nil); eq(c.made.ok, true)
+		-- no way at all: as before
+		ctl.cancel(c); good = {}
+		toSize(c, { 0, 0 }); ctl.move(c, { 300, 0 })
+		made = c.made
+		eq(ctl.turn(c, "rotate"), false); eq(c.option, nil); eq(c.made, made); eq(c.why, "merge_failed")
+		eq(c.preview.why, "merge_failed"); eq(c.madeSize, 300)
+	end)
+	split.mergeParcels = real
+	if not ok then error(err, 0) end
+end)
+
+test("controller.setUse: one event for the zone given, the selection kept; the type it has, an N zone and no zone send none", function()
+	local c, s, w, nId = ctlWithZones()
+	ctl.select(c, 1)
+	local z = ctl.zone(c, 1)
+	local from = ctl.useOf(z)
+	local to = from == "C" and "I" or "C"
+	local ev = ctl.setUse(c, 1, to)
+	eq(ev.name, E.setUse); eq(ev.param.id, 1); eq(ev.param.use, to); eq(ev.param.rev, nil)
+	eq(c.selected, 1); eq(c.mode, "edit"); eq(ctl.useOf(z), from, "the answer changes it, not the click")
+	eq(ctl.setUse(c, 1, from), nil)
+	-- while an answer is awaited the zones may be older than the last click
+	ctl.wait(c, 5)
+	eq(ctl.setUse(c, 1, from).param.use, from)
+	ctl.receive(c, { seq = 5, ok = true })
+	eq(game.handle(s, ev.name, ev.param, w).ok, true)
+	ctl.setZones(c, s.zones)
+	eq(ctl.zoneInfo(ctl.zone(c, 1)), ctl.USE[to]); eq(c.selected, 1)
+	for _, p in ipairs({ { nId, "C", "bad_use" }, { 1, "N", "bad_use" }, { 1, nil, "bad_use" }, { 99, "C", "no_zone" } }) do
+		eq(ctl.setUse(c, p[1], p[2]), nil); eq(c.why, p[3])
+	end
+	eq(ctl.useOf(ctl.zone(c, nId)), "N"); eq(ctl.useOf(nil), nil)
+end)
+
 test("controller: the size click sends add once and leaves; right and back cancel; one press cancels once", function()
 	local w = fakeWorld()
 	local c = ctl.new(readersOf(w))
 	c.townAt = function() return 17 end
 	ctl.setMode(c, "pick")
-	-- a click off every junction: consumed, nothing sent
+	-- the click that sets the centre: consumed, nothing sent
 	local used, ev = ctl.click(c, { 200, 200 })
-	eq(used, true); eq(ev, nil); eq(c.mode, "pick"); eq(c.sent, 0)
+	eq(used, true); eq(ev, nil); eq(c.mode, "size"); eq(c.sent, 0)
+	ctl.back(c, 100); ctl.setMode(c, "pick")
 	ctl.move(c, { 1, 1 }); ctl.click(c, { 1, 1 }); eq(c.mode, "size")
 	local made = c.made
 	used, ev = ctl.click(c, { 300, 0 })
@@ -7548,6 +7970,9 @@ test("proto: check takes the ops, fills reach, refuses typos and bad points", fu
 	eq(proto.check("open", 5), nil)
 	-- the zone window's: zoneBack's both is optional,
 	-- zoneStaleClose needs the serial
+	eq(proto.check("zoneUse", { use = "C" }).use, "C")
+	for _, u in ipairs({ "N", "", 1 }) do eq((proto.check("zoneUse", { use = u })), nil) end
+	eq((proto.check("zoneUse", {})), nil)
 	truthy(proto.check("zoneClose")); truthy(proto.check("zoneDelete")); eq(proto.check("zoneClose").p, nil)
 	eq(proto.check("zoneBack").both, nil); eq(proto.check("zoneBack", { both = true }).both, true)
 	eq(proto.check("zoneBack", { both = false }).both, false); eq(proto.check("zoneBack", { both = 1 }), nil)
@@ -7622,11 +8047,14 @@ test("bridge: open, then pick, size, confirm and cancel through the controller",
 	r = ask("confirm")
 	eq(r.result.event, E.add); eq(r.result.param.node, 0); eq(r.result.param.radius, 250)
 	eq(r.result.sent, true); eq(r.result.ui.mode, "idle"); eq(#sent, 1)
-	-- size and confirm without a junction picked
-	r = ask("size", { p = { 1, 1 } }); eq(r.ok, false); truthy(r.error:find("no junction"))
+	-- size and confirm without a centre picked
+	r = ask("size", { p = { 1, 1 } }); eq(r.ok, false); truthy(r.error:find("no centre"))
 	r = ask("confirm"); eq(r.ok, false); truthy(r.error:find("not sizing"))
-	ask("pick", { p = { 500, 500 } })
-	r = ask("size", { p = { 600, 600 } }); eq(r.ok, false, "pick found no junction")
+	-- off the junctions: the place is the centre, and the report says so
+	r = ask("pick", { p = { 500, 500 } }).result.ui.preview
+	eq(r.free, true); eq(r.center[1], 500); eq(r.angle, 0); eq(r.read, true)
+	r = ask("size", { p = { 750, 500 } }); eq(r.ok, true); eq(r.result.ui.size, 250)
+	ask("cancel")
 	-- cancel: back from pick; in idle not taken (the window would close)
 	ask("pick", { p = { 5, 5 } })
 	r = ask("cancel"); eq(r.result.consumed, true); eq(r.result.ui.mode, "idle")
@@ -7634,15 +8062,18 @@ test("bridge: open, then pick, size, confirm and cancel through the controller",
 	eq(#sent, 1)
 end)
 
-test("bridge: size is refused off a junction and pick goes on", function()
+test("bridge: size is refused without a centre and pick goes on", function()
 	local u, ask, data, sent = fakeWindow()
 	ask("open")
-	-- the cross's east street ends at (400, 0)
-	local r = ask("pick", { p = { 398, 2 } }); eq(r.result.ui.why, "not_junction")
+	-- a town that has its zones takes no centre
+	u.ctl.townAt = function() return 17 end
+	ctl.setZones(u.ctl, { { id = 1, kind = "auto", town = 17 } })
+	local r = ask("pick", { p = { 398, 2 } }); eq(r.result.ui.why, "town_has_zone")
 	r = ask("size", { p = { 600, 0 } })
-	eq(r.ok, false); truthy(r.error:find("no junction picked (not_junction)", 1, true)); eq(u.ctl.mode, "pick")
+	eq(r.ok, false); truthy(r.error:find("no centre picked (town_has_zone)", 1, true)); eq(u.ctl.mode, "pick")
 	r = ask("confirm"); eq(r.ok, false); eq(#sent, 0)
-	ask("pick", { p = { 5, 5 } })
+	u.ctl.townAt = function() return 18 end
+	ask("cancel"); ask("pick", { p = { 5, 5 } })
 	r = ask("size", { p = { 250, 0 } }); eq(r.ok, true); eq(r.result.ui.mode, "size")
 end)
 
@@ -8397,8 +8828,8 @@ test("summary: says the player clicks, not that it zones by itself", function()
 	truthy(summary, "modinfo.json has a summary")
 	truthy(not summary:lower():find("automatic", 1, true), "summary has no 'automatic'")
 	truthy(not summary:find("自動", 1, true), "summary has no 自動")
-	truthy(summary:find("Click a junction", 1, true), "summary says to click a junction")
-	truthy(summary:find("交差点をクリック", 1, true), "summary says 交差点をクリック")
+	truthy(summary:find("Click a place", 1, true), "summary says to click a place")
+	truthy(summary:find("町の中をクリック", 1, true), "summary says 町の中をクリック")
 	-- counted in bytes: stricter than mod.io's 250 characters
 	truthy(#summary <= 250, "summary fits in 250 bytes (mod.io allows 250 characters)")
 end)
@@ -8672,8 +9103,8 @@ test("strings: every ja hint breaks at given places, each line within 17 charact
 	local fh = assert(io.open(root .. "/strings.json"))
 	local text = fh:read("*a"); fh:close()
 	local want = {
-		EZ_HINT_PICK = "交差点の近くでクリックして、\\n中心を決めてください。",
-		EZ_HINT_SIZE = "カーソルを動かして大きさを決め、\\nクリックで追加。\\n右クリックで取り消し。",
+		EZ_HINT_PICK = "クリックして、\\n中心を決めてください。\\n交差点の近くでは、\\n交差点が中心になります。",
+		EZ_HINT_SIZE = "カーソルで大きさを決め、\\nクリックで追加、右クリックで取消。\\n{rotate}で 90 度回転、\\n{swap}で商業と工業を入れ替え。",
 		EZ_HINT_IDLE = "自動配置か区域の種類を選ぶか、\\n区域をクリックして\\n編集してください。",
 		EZ_HINT_RECT = "地図の上でドラッグして\\n四角形を描いてください。",
 		EZ_HINT_POLY = "角を順にクリックし、\\n最初の角をもう一度クリックするか\\nダブルクリックで閉じてください。\\n右クリックで 1 つ戻ります。",
@@ -8688,6 +9119,8 @@ test("strings: every ja hint breaks at given places, each line within 17 charact
 	local seen = 0
 	for k, v in ja:gmatch('"(EZ_HINT_[%u_]+)": "(.-)"') do
 		seen = seen + 1
+		-- the size hint's keys, as they are named at first
+		v = v:gsub("{rotate}", "Ctrl"):gsub("{swap}", "Shift")
 		local n = 0
 		for line in (v .. "\\n"):gmatch("(.-)\\n") do
 			n = n + 1
@@ -8697,9 +9130,9 @@ test("strings: every ja hint breaks at given places, each line within 17 charact
 		truthy(n >= 2, k .. " has a break")
 	end
 	eq(seen, 6, "the six hints")
-	-- en unchanged: it wraps at the blanks, not inside a word
-	truthy(text:find('"EZ_HINT_PICK": "Move the cursor near a junction and click to set the center."', 1, true))
-	truthy(text:find('"EZ_HINT_SIZE": "Move the cursor to set the size, then click to add the zones. Right-click to cancel."', 1, true))
+	-- en wraps at the blanks, not inside a word
+	truthy(text:find('"EZ_HINT_PICK": "Click to set the center.\\nNear a junction, it snaps to the junction."', 1, true))
+	truthy(text:find('"EZ_HINT_SIZE": "Move the cursor to set the size, then click to add the zones. {rotate}: rotate 90°. {swap}: swap commercial and industrial. Right-click to cancel."', 1, true))
 end)
 
 -- the ja TextView wraps by character, so the town_has_zone reason
@@ -8760,6 +9193,475 @@ test("strings (part): the draw mode's keys in en and ja, Auto zone, no 置く/�
 	-- the number in EZ_WHY_TOO_MANY is the bound game.addDrawn uses
 	eq(input.DRAWN_MAX, 64)
 end)
+
+------------------------------------------------------------------------
+-- 18: a centre that is not a junction: the cross, its angle, the add
+------------------------------------------------------------------------
+do
+	local make = require(P .. "make.lua")
+	local Q = math.pi / 2
+
+	-- a net of streets given as point lists; the nodes are named by place,
+	-- so two streets that share an end share its node. order: the edges
+	-- the other way round, both in the list and along each street
+	local function netOf(streets, reversed)
+		local nodes, edges = {}, {}
+		local function node(p)
+			local id = p[1] .. ":" .. p[2]
+			nodes[id] = { p[1], p[2] }
+			return id
+		end
+		for i, s in ipairs(streets) do
+			local pts = {}
+			for k, p in ipairs(s) do pts[reversed and #s + 1 - k or k] = p end
+			local mid = {}
+			for k = 2, #pts - 1 do mid[#mid + 1] = pts[k] end
+			local e = { id = i, a = node(pts[1]), b = node(pts[#pts]), mid = mid }
+			if reversed then table.insert(edges, 1, e) else edges[#edges + 1] = e end
+		end
+		return split.fromEdges(nodes, edges)
+	end
+	local function bothWays(streets, p, want, msg)
+		near(input.crossAngle(p, netOf(streets)), want, 1e-9, msg)
+		near(input.crossAngle(p, netOf(streets, true)), want, 1e-9, (msg or "") .. " (reversed)")
+	end
+
+	test("F3 input.crossAngle: along the nearest street, the same for either way along it and a quarter turn", function()
+		for _, d in ipairs({ 0, 10, 45, 80, 89.9 }) do
+			local a = d * math.pi / 180
+			local co, si = math.cos(a), math.sin(a)
+			local p = { 100 - 10 * si, 50 + 10 * co }
+			local along = { { 100 - 80 * co, 50 - 80 * si }, { 100 + 80 * co, 50 + 80 * si } }
+			local across = { { 100 + 80 * si, 50 - 80 * co }, { 100 - 80 * si, 50 + 80 * co } }
+			bothWays({ along }, p, a, "along " .. d)
+			bothWays({ across }, p, a, "a quarter turn " .. d)
+		end
+		-- on the axes: never a hair under 90 degrees
+		for _, s in ipairs({ { { -80, 0 }, { 80, 0 } }, { { 0, -80 }, { 0, 80 } } }) do
+			eq(input.crossAngle({ 5, 5 }, netOf({ s })), 0)
+			eq(input.crossAngle({ 5, 5 }, netOf({ s }, true)), 0)
+		end
+		bothWays({ { { -80, 0 }, { 80, -1e-12 } } }, { 5, 5 }, 0, "a hair under the axis")
+	end)
+
+	test("F3 input.crossAngle: a bent street by its nearest piece; the outside of a bend is settled", function()
+		local bent = { { 0, 0 }, { 100, 0 }, { 180, 60 } }
+		local a2 = math.atan2(60, 80)
+		bothWays({ bent }, { 40, 10 }, 0, "the first piece")
+		bothWays({ bent }, { 140, 40 }, a2, "the second piece")
+		-- outside the bend the corner is the nearest of both pieces: one
+		-- edge takes the smaller turn, two edges the lower id
+		bothWays({ bent }, { 103, -10 }, 0, "outside, one edge")
+		local e1, e2 = { { 0, 0 }, { 100, 0 } }, { { 100, 0 }, { 180, 60 } }
+		bothWays({ e1, e2 }, { 103, -10 }, 0, "outside, edge 1 along the axis")
+		bothWays({ e2, e1 }, { 103, -10 }, a2, "outside, edge 1 the slanted one")
+	end)
+
+	test("F3 input.crossAngle: outside a bend the smaller turn, whatever the ids of the nodes and the edge", function()
+		-- one edge is seen from both its ends, its pieces the other way
+		-- round. Which end comes first is up to pairs, so every pair of
+		-- ids is used both ways: one of the two starts at the slanted piece
+		local ids = { { 1, 2 }, { 7, 100003 }, { 0, -5 }, { "a", "b" }, { "0:0", "180:60" }, { 3, "3" } }
+		for _, bend in ipairs({
+			{ pts = { { 0, 0 }, { 100, 0 }, { 180, 60 } }, p = { 103, -10 }, want = 0 },
+			{ pts = { { -80, 60 }, { 0, 0 }, { 100, 0 } }, p = { -3, -10 }, want = 0 },
+			-- neither piece on an axis: 10 and 40 degrees
+			{ pts = { { -100 * math.cos(Q / 9), -100 * math.sin(Q / 9) }, { 0, 0 },
+				{ 100 * math.cos(4 * Q / 9), 100 * math.sin(4 * Q / 9) } }, p = { 4, -10 }, want = Q / 9 } }) do
+			for i, pair in ipairs(ids) do
+				for _, ab in ipairs({ pair, { pair[2], pair[1] } }) do
+					for _, id in ipairs({ 1, 40, "e" }) do
+						local net = split.fromEdges({ [ab[1]] = bend.pts[1], [ab[2]] = bend.pts[3] },
+							{ { id = id, a = ab[1], b = ab[2], mid = { bend.pts[2] } } })
+						near(input.crossAngle(bend.p, net), bend.want, 1e-9,
+							"ids " .. i .. ": " .. tostring(ab[1]) .. ", " .. tostring(ab[2]) .. ", edge " .. tostring(id))
+					end
+				end
+			end
+		end
+	end)
+
+	test("F3 input.crossAngle: a street past the reach, no street, a broken net: 0", function()
+		local s = { { -80, -80 }, { 80, 80 } }
+		local off = 35 / math.sqrt(2)
+		near(input.crossAngle({ off - 0.1, -off + 0.1 }, netOf({ s })), Q / 2)
+		eq(input.crossAngle({ off + 0.1, -off - 0.1 }, netOf({ s })), 0, "past 35 m")
+		for _, net in ipairs({ {}, 3, "x", { a = 1 }, { a = { edges = { { id = 1, pts = { 1, { 0 }, { 0, 0 / 0 } } } } } }, userdata() }) do
+			eq(input.crossAngle({ 0, 0 }, net), 0)
+		end
+		eq(input.crossAngle({ 0, 0 }, nil), 0)
+		eq(input.crossAngle(nil, netOf({ s })), 0); eq(input.crossAngle({ "x" }, netOf({ s })), 0)
+		-- a piece of no length has no way of its own
+		eq(input.crossAngle({ 0, 0 }, netOf({ { { 0, 0 }, { 0, 0 } } })), 0)
+	end)
+
+	test("F4 split.cross: four parcels, apart, together the whole square", function()
+		for _, R in ipairs({ 100, 2000 }) do
+			for _, a in ipairs({ 0, 0.3, Q / 2, 1.2, Q - 1e-7 }) do
+				local r = split.cross({ 40, -70 }, R, a)
+				eq(r.ok, true); eq(r.radius, R); eq(r.angle, a); eq(r.center[1], 40); eq(r.center[2], -70)
+				eq(#r.lines, 4); eq(#r.parcels, 4)
+				parcelsSimple(r)
+				near(areaSum(r), 4 * R * R, R * R * 1e-9, "the whole square")
+				for k, l in ipairs(r.lines) do
+					eq(l.why, "straight"); eq(#l.edges, 0); eq(l.nodes, nil); eq(#l.pts, 2)
+					onSquare(lastPt(l), r)
+					near(geom.angDiff(l.angle, a + (k - 1) * Q), 0, 1e-9)
+				end
+				-- a point well inside each quarter is in one parcel only
+				for k = 0, 3 do
+					local t, n = a + Q / 2 + k * Q, 0
+					local x, y = 40 + R * math.cos(t), -70 + R * math.sin(t)
+					for _, p in ipairs(r.parcels) do
+						near(geom.area(p.poly), R * R, R * R * 1e-9)
+						if geom.pointInPolygon(x, y, p.poly) then n = n + 1 end
+					end
+					eq(n, 1)
+				end
+			end
+		end
+		eq(split.cross({ 0, 0 }).radius, split.DEFAULT_RADIUS); eq(split.cross({ 0, 0 }).angle, 0)
+	end)
+
+	test("F4 split.cross: a broken centre, size or angle gives its reason", function()
+		for _, c in ipairs({ 3, "x", {}, { 1 }, { 1, 0 / 0 }, { "a", "b" }, userdata() }) do
+			local r = split.cross(c, 300, 0); eq(r.ok, false); eq(r.why, "bad_input")
+		end
+		eq(split.cross(nil, 300, 0).why, "bad_input")
+		for _, R in ipairs({ 0, -5, 0 / 0, 1 / 0, "x", userdata() }) do
+			local r = split.cross({ 0, 0 }, R, 0); eq(r.ok, false); eq(r.why, "bad_radius")
+		end
+		eq(split.cross({ 0, 0 }, 300, "x").why, "bad_input"); eq(split.cross({ 0, 0 }, 300, 0 / 0).why, "bad_input")
+	end)
+
+	local function samePoly(a, b)
+		eq(#a, #b)
+		for i = 1, #a do eq(a[i][1], b[i][1]); eq(a[i][2], b[i][2]) end
+	end
+
+	test("F5 make.buildAt: R on two neighbouring parcels; the refusals name the angle", function()
+		local w = fakeWorld()
+		local m = make.buildAt({ 10, 20 }, 0.4, 300, w.buildings)
+		eq(m.ok, true); eq(m.node, nil); eq(m.radius, 300); eq(m.angle, 0.4); eq(m.center[1], 10); eq(m.center[2], 20)
+		eq(#m.parts, 3); eq(m.parts[1].use, "R"); eq(m.parts[2].use, "C"); eq(m.parts[3].use, "I")
+		local a, b = m.parts[1].parcels[1], m.parts[1].parcels[2]
+		truthy(math.abs(a - b) == 1 or math.abs(a - b) == 3, "neighbours")
+		near(math.abs(geom.area(m.parts[1].poly)), 2 * 300 * 300, 1e-3)
+		m = make.buildAt({ 10, 20 }, 0.4, 300, {})
+		eq(m.ok, false); eq(m.why, "empty"); eq(m.angle, 0.4); eq(m.radius, 300)
+		eq(make.buildAt(nil, 0, 300, {}).why, "bad_input"); eq(make.buildAt({ 0, 0 }, 0, -1, {}).why, "bad_radius")
+	end)
+
+	test("F5 game.addAuto free: the polygons of make.buildAt, no street read; the zones hold no node", function()
+		local s, w = zones.newState(), fakeWorld()
+		local want = make.buildAt({ 12, -7 }, 0.3, 400, w.buildings)
+		local last = game.handle(s, E.add, { free = { 12, -7 }, angle = 0.3, radius = 400, town = 5, seq = 9 }, w)
+		eq(last.ok, true); eq(last.seq, 9); eq(last.node, nil); eq(#w.netR, 0, "no street read")
+		eq(#w.buildR, 1); near(w.buildR[1], make.readR(400))
+		eq(usesOf(s, last.ids), "RCI")
+		for i, z in ipairs(s.zones) do
+			eq(z.node, nil); eq(z.town, 5); near(z.angle, 0.3); eq(z.radius, 400)
+			eq(z.center[1], 12); eq(z.center[2], -7)
+			samePoly(z.parcels[1].poly, want.parts[i].poly)
+		end
+		-- the town has its set now, wherever the next centre is
+		eq(game.handle(s, E.add, { free = { 900, 0 }, radius = 300, town = 5 }, w).why, "town_has_zone")
+		eq(game.handle(s, E.add, { free = { 900, 0 }, radius = 300, town = 6 }, w).why, "empty")
+		eq(#s.zones, 3)
+	end)
+
+	test("F8 game.addAuto free: before node and p, broken is bad_point, an angle that is no number is 0", function()
+		local w = fakeWorld()
+		local s = zones.newState()
+		local last = game.handle(s, E.add, { free = { 12, -7 }, node = 0, p = { 0, 0 }, radius = 300 }, w)
+		eq(last.ok, true); eq(s.zones[1].node, nil); eq(s.zones[1].center[1], 12); eq(s.zones[1].angle, 0)
+		eq(s.stats.townless, 1)
+		for _, bad in ipairs({ 3, "x", {}, { 1 }, { 0 / 0, 1 }, false, userdata() }) do
+			local st = zones.newState()
+			eq(game.handle(st, E.add, { free = bad, node = 0, p = { 0, 0 }, radius = 300 }, w).why, "bad_point", tostring(bad))
+			eq(#st.zones, 0)
+		end
+		for _, a in ipairs({ "x", {}, 0 / 0, 1 / 0, true, userdata() }) do
+			local st = zones.newState()
+			eq(game.handle(st, E.add, { free = { 0, 0 }, angle = a, radius = 300 }, w).ok, true)
+			eq(st.zones[1].angle, 0, tostring(a))
+		end
+		-- node and p alone as before
+		local st = zones.newState()
+		eq(game.handle(st, E.add, { node = 0, radius = 300 }, w).node, 0)
+		st = zones.newState()
+		eq(game.handle(st, E.add, { p = { 9, 9 }, radius = 300 }, w).node, 0)
+	end)
+
+	test("F9 zones without a node: kept over a save, listed, edited, removed", function()
+		local s, w = zones.newState(), fakeWorld()
+		eq(game.handle(s, E.add, { free = { 12, -7 }, angle = 0.3, radius = 300, town = 5 }, w).ok, true)
+		local poly = s.zones[1].parcels[1].poly
+		local t = zones.load(copyOf(s))
+		eq(#t.zones, 3); samePoly(t.zones[1].parcels[1].poly, poly); eq(t.zones[1].node, nil)
+		eq(#zones.summary(t), 3)
+		local c = ctl.new(readersOf(w)); ctl.setZones(c, t.zones)
+		truthy(ctl.select(c, t.zones[1].id)); truthy(ctl.zoneInfo(t.zones[1]))
+		eq(#ctl.points(c), #poly)
+		eq(type(zones.traceOf(t, t.zones[1].id)), "table")
+		local z = t.zones[1]
+		local p = z.parcels[1].poly[1]
+		local last = game.handle(t, E.move, { id = z.id, i = 1, p = { p[1] + 3, p[2] + 2 }, rev = z.rev }, w)
+		eq(last.ok, true, tostring(last.why))
+		eq(game.handle(t, E.remove, { id = z.id }, w).ok, true); eq(#t.zones, 2)
+	end)
+
+	-- a world whose building read is the circle asked for, with where it
+	-- was asked; grid: a building every 50 m, the uses by the quarter
+	local function circleWorld(f, grid)
+		local w = fakeWorld(f)
+		if grid then
+			w.buildings = {}
+			for x = -3000, 3000, 50 do
+				for y = -400, 400, 50 do
+					w.buildings[#w.buildings + 1] = { entity = #w.buildings + 1, x = x + 7, y = y + 3, cap = 5,
+						use = ({ "R", "C", "I", "R" })[(math.floor(x / 100) + math.floor(y / 100)) % 4 + 1] }
+				end
+			end
+		end
+		w.asked = {}
+		w.readBuildings = function(x, y, r)
+			w.asked[#w.asked + 1] = { x, y, r }
+			local out = {}
+			for _, b in ipairs(w.buildings) do
+				if (b.x - x) ^ 2 + (b.y - y) ^ 2 <= r * r then out[#out + 1] = b end
+			end
+			return out
+		end
+		return w
+	end
+
+	test("F1 controller pick: on a street, a bend, an end and off the streets: a preview, the size, one add", function()
+		for _, x in ipairs({
+			{ p = { 100, 8 }, name = "along a street" }, { p = { 205, 5 }, name = "a bend" },
+			{ p = { 395, 5 }, name = "an end" }, { p = { 100, 100 }, name = "off the streets" } }) do
+			local w = circleWorld(crossAndBend(), true)
+			local c = ctl.new(readersOf(w))
+			c.townAt = function(p) return p[1] == x.p[1] and p[2] == x.p[2] and 18 or 3 end
+			ctl.setMode(c, "pick"); ctl.move(c, x.p)
+			eq(c.made and c.made.ok, true, x.name); eq(c.why, nil, x.name); eq(#ctl.shapes(c), 3, x.name)
+			-- F3: the centre is the mouse's own place, not pulled onto the street
+			eq(c.pickAt.node, nil, x.name); eq(c.pickAt.center[1], x.p[1]); eq(c.pickAt.center[2], x.p[2])
+			local built = c.rebuilt
+			local used, ev = ctl.click(c, x.p)
+			eq(used, true); eq(ev, nil); eq(c.mode, "size", x.name); eq(c.sent, 0)
+			eq(c.rebuilt, built, "the click where the mouse is builds nothing again")
+			ctl.move(c, { x.p[1] + 400, x.p[2] }); eq(c.size, 400)
+			eq(c.pickAt.center[1], x.p[1], "the centre stays while sizing")
+			used, ev = ctl.click(c, { x.p[1] + 400, x.p[2] })
+			eq(ev.name, E.add); eq(ev.param.node, nil); eq(ev.param.p, nil)
+			eq(ev.param.free[1], x.p[1]); eq(ev.param.free[2], x.p[2]); eq(type(ev.param.angle), "number")
+			eq(ev.param.radius, 400); eq(ev.param.town, 18, "the town at the centre")
+			eq(c.sent, 1); eq(c.mode, "idle"); eq(c.pickAt, nil)
+		end
+	end)
+
+	test("F2 controller pick: a junction within 35 m is the centre as before, even with a bend nearer", function()
+		local f = nets.cross()
+		f.nodes[10] = { 30, 0 }
+		f.edges[1] = { id = 1, a = 0, b = 10 }
+		f.edges[#f.edges + 1] = { id = 11, a = 10, b = 1 }
+		local w = fakeWorld(f)
+		local c = ctl.new(readersOf(w))
+		ctl.setMode(c, "pick"); ctl.move(c, { 28, 4 })
+		eq(c.pickAt.node, 0); eq(c.pickAt.free, nil); eq(c.preview.free, nil); eq(c.preview.node, 0)
+		local want = make.build(split.fromEdges(f.nodes, f.edges), 0, 300, w.buildings)
+		eq(#c.made.parts, #want.parts)
+		for k, part in ipairs(want.parts) do samePoly(c.made.parts[k].poly, part.poly) end
+		ctl.click(c, { 28, 4 })
+		local _, ev = ctl.click(c, { 300, 0 })
+		eq(ev.param.node, 0); eq(ev.param.free, nil); eq(ev.param.angle, nil); eq(ev.param.radius, 300)
+		-- past 35 m: the place itself
+		ctl.setMode(c, "pick"); ctl.move(c, { 0, 35.5 }); eq(c.pickAt.free, true)
+		ctl.move(c, { 0, 34.5 }); eq(c.pickAt.node, 0)
+	end)
+
+	test("F3 F5 controller: turned with the street; the zones of the game script are the preview's", function()
+		-- one street at 30 degrees, no junction on it
+		local a = math.pi / 6
+		local f = { nodes = { [1] = { -500 * math.cos(a), -500 * math.sin(a) }, [2] = { 500 * math.cos(a), 500 * math.sin(a) } },
+			edges = { { id = 1, a = 1, b = 2 } } }
+		for _, x in ipairs({ { p = { 10, 5 }, angle = a }, { p = { 0, 200 }, angle = 0 } }) do
+			local s, w = zones.newState(), circleWorld(f, true)
+			local c = ctl.new(readersOf(w))
+			ctl.setMode(c, "pick"); ctl.move(c, x.p)
+			near(c.pickAt.angle, x.angle, 1e-9); near(c.preview.angle, x.angle, 1e-9)
+			ctl.click(c, x.p); ctl.move(c, { x.p[1], x.p[2] + 500 })
+			near(c.preview.angle, x.angle, 1e-9, "the angle stays while sizing")
+			local parts = c.made.parts
+			local _, ev = ctl.click(c, { x.p[1], x.p[2] + 500 })
+			eq(game.handle(s, ev.name, ev.param, w).ok, true)
+			eq(#s.zones, #parts)
+			for i, z in ipairs(s.zones) do samePoly(z.parcels[1].poly, parts[i].poly) end
+		end
+	end)
+
+	test("F6 controller pick: the buildings read is kept while it holds the circle, then read again once", function()
+		local w = circleWorld(crossAndBend(), true)
+		local c = ctl.new(readersOf(w))
+		-- the zones are those of a read of its own at every place
+		local function sound(msg)
+			local at = c.pickAt
+			local own = {}
+			for _, b in ipairs(w.buildings) do
+				if (b.x - at.center[1]) ^ 2 + (b.y - at.center[2]) ^ 2 <= 2 * c.size * c.size then own[#own + 1] = b end
+			end
+			local want = make.buildAt(at.center, at.angle, c.size, own)
+			eq(c.made.ok, want.ok, msg)
+			for q = 1, 4 do
+				for _, u in ipairs({ "res", "com", "ind" }) do eq(c.made.counts.cap[q][u], want.counts.cap[q][u], msg) end
+			end
+		end
+		ctl.setMode(c, "pick"); ctl.move(c, { 100, 100 })
+		eq(#w.asked, 1); near(w.asked[1][3], ctl.FIRST_R); eq(w.asked[1][1], 100); eq(c.preview.read, true); sound("first")
+		local n = c.rebuilt
+		ctl.move(c, { 100, 100 }); eq(c.rebuilt, n, "the same place: not built again")
+		ctl.move(c, { 101, 100 }); eq(c.rebuilt, n + 1); eq(#w.asked, 1); eq(c.preview.read, false)
+		-- over a junction (its own read) and back: still the first read
+		ctl.move(c, { 3, 3 }); eq(c.pickAt.node, 0); eq(#w.asked, 2)
+		ctl.move(c, { 150, 150 }); eq(c.pickAt.free, true); eq(#w.asked, 2, "kept over a junction"); eq(c.preview.read, false)
+		sound("after a junction")
+		-- FIRST_R less the circle of 300 m: 707 m of way
+		ctl.move(c, { 806, 100 }); eq(#w.asked, 2); sound("at the rim")
+		ctl.move(c, { 809, 100 }); eq(#w.asked, 3); near(w.asked[3][3], ctl.FIRST_R); eq(w.asked[3][1], 809)
+		eq(c.preview.read, true); sound("past the rim")
+		ctl.move(c, { 900, 100 }); eq(#w.asked, 3)
+		-- sizing from 91 m off the read's centre: 750 m still needs one
+		-- more read of the first size, 850 m the large one
+		ctl.click(c, { 900, 100 }); eq(c.mode, "size"); eq(#w.asked, 3)
+		ctl.move(c, { 1600, 100 }); eq(c.size, 700); eq(#w.asked, 3); sound("700")
+		ctl.move(c, { 1650, 100 }); eq(c.size, 750); eq(#w.asked, 4); near(w.asked[4][3], ctl.FIRST_R); eq(w.asked[4][1], 900)
+		sound("750")
+		ctl.move(c, { 1700, 100 }); eq(c.size, 800); eq(#w.asked, 4); sound("800")
+		ctl.move(c, { 1750, 100 }); eq(c.size, 850); eq(#w.asked, 5); near(w.asked[5][3], ctl.BIG_R); sound("850")
+		ctl.move(c, { 2900, 100 }); eq(c.size, 2000); eq(#w.asked, 5, "the largest square needs no more"); sound("2000")
+		-- a new pick reads again
+		ctl.cancel(c); ctl.setMode(c, "pick"); ctl.move(c, { 900, 100 })
+		eq(#w.asked, 6); near(w.asked[6][3], ctl.FIRST_R)
+	end)
+
+	test("F6 controller pick: a building read that failed is not kept, the next move reads again", function()
+		for _, x in ipairs({ { name = "nil", fail = function() return nil end },
+			{ name = "an error", fail = function() error("gone") end } }) do
+			local w = circleWorld(crossAndBend(), true)
+			local good, asked, failing = w.readBuildings, 0, true
+			w.readBuildings = function(...)
+				asked = asked + 1
+				if failing then return x.fail() end
+				return good(...)
+			end
+			local c = ctl.new(readersOf(w))
+			ctl.setMode(c, "pick"); ctl.move(c, { 100, 100 })
+			eq(asked, 1, x.name); eq(c.made.ok, false, x.name); eq(c.why, "empty", x.name)
+			-- well inside the circle that failed
+			failing = false
+			ctl.move(c, { 101, 100 })
+			eq(asked, 2, x.name .. ": read again"); eq(c.preview.read, true, x.name)
+			eq(c.made.ok, true, x.name); eq(c.why, nil, x.name)
+			-- the good read is kept as ever
+			ctl.move(c, { 102, 100 })
+			eq(asked, 2, x.name .. ": kept"); eq(c.preview.read, false, x.name); eq(c.made.ok, true, x.name)
+		end
+	end)
+
+	test("F6 controller pick: a move along one axis only builds the preview again, at the new place", function()
+		local c = ctl.new(readersOf(circleWorld(crossAndBend(), true)))
+		ctl.setMode(c, "pick"); ctl.move(c, { 100, 100 })
+		for _, q in ipairs({ { 100, 120 }, { 100, 80 }, { 120, 80 }, { 90, 80 } }) do
+			local n, name = c.rebuilt, q[1] .. ", " .. q[2]
+			ctl.move(c, q)
+			eq(c.pickAt.free, true, name); eq(c.rebuilt, n + 1, name)
+			eq(c.pickAt.center[1], q[1], name); eq(c.pickAt.center[2], q[2], name)
+			eq(c.preview.center[1], q[1], name); eq(c.preview.center[2], q[2], name)
+			-- what is drawn moved too: its box is the square around q
+			local x0, x1, y0, y1 = math.huge, -math.huge, math.huge, -math.huge
+			for _, sh in ipairs(ctl.shapes(c)) do
+				for _, p in ipairs(sh.poly) do
+					x0, x1 = math.min(x0, p[1]), math.max(x1, p[1])
+					y0, y1 = math.min(y0, p[2]), math.max(y1, p[2])
+				end
+			end
+			near((x0 + x1) / 2, q[1], 0.5, name); near((y0 + y1) / 2, q[2], 0.5, name)
+		end
+	end)
+
+	test("F7 controller pick off a junction: zones that failed with an error: the grey square, turned with the street", function()
+		local w = circleWorld()
+		w.readNet = function() return netOf({ { { -400, -400 }, { 400, 400 } } }) end
+		local c = ctl.new(readersOf(w))
+		local buildAt, asked = make.buildAt, 0
+		make.buildAt = function() asked = asked + 1; error("gone") end
+		local ok, err = pcall(function() ctl.setMode(c, "pick"); ctl.move(c, { 60, 62 }) end)
+		make.buildAt = buildAt
+		truthy(ok, err); eq(asked, 1)
+		eq(c.made.ok, false); eq(c.why, "other"); near(c.preview.angle, math.pi / 4)
+		local sh = ctl.shapes(c)
+		eq(#sh, 1); eq(sh[1].key, "grey")
+		-- a square on the axes would have its first corner at -240, -238
+		near(sh[1].poly[1][1], 60, 1e-6); near(sh[1].poly[1][2], 62 - 300 * math.sqrt(2), 1e-6)
+	end)
+
+	test("F7 controller pick off a junction: no shops, a taken town, no street reader, right and Esc", function()
+		-- no shops: the reason and the grey square, turned with the street
+		local w = circleWorld()
+		table.remove(w.buildings, 2)
+		w.readNet = function() return netOf({ { { -400, -400 }, { 400, 400 } } }) end
+		local c = ctl.new(readersOf(w))
+		ctl.setMode(c, "pick"); ctl.move(c, { 60, 62 })
+		eq(c.why, "no_commercial"); near(c.preview.angle, math.pi / 4)
+		local sh = ctl.shapes(c)
+		eq(#sh, 1); eq(sh[1].key, "grey"); near(sh[1].poly[1][1], 60, 1e-6); near(sh[1].poly[1][2], 62 - 300 * math.sqrt(2), 1e-6)
+		ctl.click(c, { 60, 62 }); eq(c.mode, "size", "another size may take the reason away")
+		local used, ev = ctl.click(c, { 360, 62 })
+		eq(used, true); eq(ev, nil); eq(c.sent, 0); eq(c.mode, "size")
+		-- a town that has its zones: before the buildings are read
+		w = circleWorld()
+		c = ctl.new(readersOf(w)); c.townAt = function() return 17 end
+		ctl.setZones(c, { { id = 1, kind = "auto", town = 17 } })
+		eq(toSize(c, { 100, 100 }), "pick"); eq(c.why, "town_has_zone"); eq(c.whyTown, 17)
+		eq(#w.asked, 0); eq(#ctl.shapes(c), 0); eq(c.preview.free, true); eq(c.preview.why, "town_has_zone")
+		-- right and Esc leave at once
+		for _, leave in ipairs({ function() return ctl.right(c, { 100, 100 }, 20, 1) end, function() return ctl.back(c, 100) end }) do
+			if c.mode ~= "pick" then ctl.setMode(c, "pick") end
+			ctl.move(c, { 100, 100 })
+			eq(leave(), true); eq(c.mode, "idle"); eq(c.pickAt, nil); eq(c.why, nil)
+		end
+		-- an empty net is a place without streets; no net at all is not
+		w = circleWorld(); w.readNet = function() return {} end
+		c = ctl.new(readersOf(w))
+		eq(toSize(c, { 1, 1 }), "size"); eq(c.pickAt.free, true); eq(c.pickAt.angle, 0)
+		for _, r in ipairs({ function() return nil end, function() return 3 end, function() error("gone") end }) do
+			w.readNet = r
+			c = ctl.new(readersOf(w))
+			eq(toSize(c, { 1, 1 }), "pick"); eq(c.why, "no_node"); eq(c.preview.why, "no_node"); eq(c.made, nil)
+		end
+	end)
+
+	test("F10 controller: free, centre, angle and read in the probe's preview, also of a refused one", function()
+		local w = circleWorld()
+		w.readNet = function() return netOf({ { { -400, -400 }, { 400, 400 } } }) end
+		local c = ctl.new(readersOf(w))
+		local pv = ctl.plainPreview(ctl.previewAt(c, { 10, 12 }, 400))
+		eq(pv.free, true); eq(pv.node, nil); eq(pv.center[1], 10); eq(pv.center[2], 12)
+		near(pv.angle, math.pi / 4); eq(pv.radius, 400); eq(pv.read, true); eq(pv.d, 0); eq(pv.why, nil)
+		eq(c.preview, nil, "the window's state is left alone")
+		ctl.setMode(c, "pick"); ctl.move(c, { 10, 12 }); ctl.move(c, { 11, 12 })
+		local v = ctl.view(c).preview
+		eq(v.free, true); eq(v.center[1], 11); eq(v.read, false)
+		v.center[1] = 99; eq(c.pickAt.center[1], 11, "a copy")
+		w.buildings = {}
+		pv = ctl.plainPreview(ctl.previewAt(c, { 10, 12 }))
+		eq(pv.why, "empty"); near(pv.angle, math.pi / 4); eq(pv.free, true); eq(pv.center[2], 12)
+		-- a junction: its centre too, not free
+		pv = ctl.plainPreview(ctl.previewAt(ctl.new(readersOf(fakeWorld())), { 3, 3 }))
+		eq(pv.free, nil); eq(pv.node, 0); eq(pv.center[1], 0)
+	end)
+end
 
 ------------------------------------------------------------------------
 -- 12: the unpack pass runs this file again (below)

@@ -17,10 +17,12 @@
 | `trace` | `{id}` | その区域を作ったときのたどりの記録（node ごとの枝・角度・途切れた理由、fallback_rays、点を省いた記録 = why "thin"）。thin の `tol` は通った許すずれ（6・3・1.5 m。0 = 省かず元の点のまま）、`lines[k]` は区画の線 k の `before`・`after`（省く前後の点の数。中心と端を含む）と `tol`（道路の曲がりの分を引いた、その線で一番小さい許すずれ）。直近 20 組まで（auto の 1 組 3 区域は 1 つの記録を共有し、組のどの id でも読める） |
 | `stats` | なし | `{stats, queue, waiting, edges, skip, t, clock}`。waiting は作り直し待ちの本数（wait の項目の数。ウィンドウの「作り直し待ち N 本」と同じ値）。stats は下の表。edges は飾りを付けた道路（`"n0-n1"`（小さい node が先）→ `{n0, n1, e, left, right, t}`。作り直しを送った直後は `e` が無く `pending=true`・`was`（古い id）・`misses`（読めなかった見直しの回数）・`area`（見直す円）で、次の見直し（SWEEP_INTERVAL 5 秒）で新しい id が `e` に入る。3 回の見直しで読めなければ行が外れ、skipped.pending_lost に数える。pending の行には、飾りを外す作り直しの行（left・right が false で、飾りの無い道路になる）も入るので、edges の行があっても飾りがあるとは限らない）。skip は以後触らない道路（`"n0-n1"` → why） |
 | `dump` | なし | state の見やすい形を返し、同じものを stdout.txt に `[EasyZoning] dump …` の 1 行で書く（単体テストの fixtures に写す用）。sent・sentOnce は覚えている建物の数だけ（表でなければ 0）、watchLocal は state と同じ |
-| `ui` | なし | `{written, wall, ui}`。区域のウィンドウが最後に書いた画面の状態: `mode`（idle・pick・size・draw・edit。第 6 段で n1・n2 を外し draw を追加）、`use`（draw の用途 R・C・I・N か無し）、`shape`（rect・poly）、`draft`（`{kind, n（点の数）, held（rect を押している間）, closable（閉じられるか）, pts（rect は p1・p2、poly は点の列）}` か無し）、`buttons`（`{auto, autoText（EZ_ADD_AUTO か EZ_AUTO_CANCEL）, uses（R・C・I・N の順に出ている鍵）, shapes, shapeSel, clearTip（「すぐに消す」に付けたツールチップの鍵: EZ_CLEAR か、押せない間の EZ_CLEAR_ONLY_N）, snapTip（スナップに付けたツールチップの鍵: EZ_SNAP か、自動配置（pick・size）の間の EZ_SNAP_ONLY_POINTS）}`。パネルを最後に組んだときに部品へ渡した鍵をそのまま返す（組む前は `{auto=false}`）。モードを変えた直後で、まだ組み直していなければ前の値。合否は frame の絵で決め、buttons は照らし合わせの参考）、`draftMarks`（いま下書きとして setZone に送っている印の数 `{points, area, line}`。点 0〜2 個で area = 0。line は点 1 つからマウスまでの線の帯で 1、ほかは 0）、`draft.angle`（矩形を回す角度、ラジアン。押したときのカメラから決めた値。読めなければ 0）、`aim`（マウスを最後に点と比べたときの値。`{water（水面の高さ。読めなければ無し。そのときは stdout.txt に `could not read the water's height` が 1 回だけ出る）, hover（つかめる点の番号）, at（その点の画面の px）, mouse（マウスの px）, fallback（画面の位置が読めず m の判定に戻ったか）, edge（マウスの下の線 `{a, b（両端の点の番号）, p（追加される位置、m）, px（その画面の px）, d（マウスからの px）, by（"screen" か "metres"）, ok（点を追加できるか）}`。線の 24 px の外・角の上なら無し）, mark（線の上の印の位置 [x, y]、m。出ていなければ無し）, lost（1 回目のクリックで選択から外れ、ダブルクリックなら戻る区域の id。無ければ無し）}`。読むだけで、カメラは読み直さない）、`selectedDrawn`（選んでいる区域の key のうち、選択の見た目 = 用途の色・alpha 1.0 で描いているものの数。選んでいなければ 0）、`size`（四角の中心から辺まで R、m）、`preview`（下の「ui.preview」）、`rebuilt`（プレビューを作り直した回数）、`hover`（`{kind=point|edge|zone, id, i}`）、`drawn`（地図に描いている key の数。ウィンドウが閉じていれば 0）、`dragging`（そのうち、いまドラッグの形（用途の色・alpha 1.0）で描いている区域の key の数。ドラッグが無ければ 0）、`layer`（下の「ui.layer」）、`snap`、`selected`、`drag{i, p}`、`why`、`zones`（ウィンドウが知る区域の数）、`sent`、`open`、`message`（出している断りの札 EZ_WHY_*。町に区域があるときは EZ_WHY_TOWN_HAS_ZONE、町の名前が読めなければ EZ_WHY_TOWN_HAS_ZONE_ANON）、`messageVals`（札の {名前} に入れた値。`town` = 町の名前）、`text`（画面に出した断りの文そのもの。訳を通して値を入れたもの）、`whyTown`（断られた町の entity）、`clear`（「すぐに消す」のトグル）、`waiting`（画面の「作り直し待ち N 本」の N。0 のときは画面に行が出ない。ウィンドウを開いている間だけ新しくなる）。状態が変わったときだけ書く。`dialog` は移行ダイアログ: `{offered, decision（wait・none・show・done）, open, closedBy（button・esc）, text, lines[{mod, n, k}], sent{answer, seq}, why}`。closedBy は onClose で "esc" が入り、続く onClick（ボタン）が "button" に書き換える。ダイアログはウィンドウと別に、レイヤーのボタンの見回り（0.5 秒ごと）が開く。`zoneWindow` は区域のウィンドウ（第 5 段）: `{open, id, zone, type, serial, cls, err}`。open は addWindow が通って、まだ閉じていないか、id はウィンドウの id `hummer_easy_zoning.zone.window`、zone は中身の区域の id（開いていなければ無し。`selected` と同じであること）、type は出している種類の key（EZ_USE_R・EZ_USE_C・EZ_USE_I・EZ_USE_N）、serial は開くたびに 1 増える数（今のウィンドウの番号）、cls は位置のクラス（`hummer-easy-zoning-zone-window` か `hummer-easy-zoning-zone-window-beside-layer`）、err は addWindow・removeWindow が失敗したときの文（無ければ無し。同じ文は stdout.txt に 1 回だけ出る）。ウィンドウが閉じていても読める |
-| `preview` | `{x, y, r?}`（か `{p:[x,y], r?}`） | 第 4 段。その座標にカーソルがあるときのプレビューを、ウィンドウの状態と別の controller で作って返す（ウィンドウが閉じていても通る。区域は作らない）: `{op, preview}`。preview は下の「ui.preview」の欄に加えて `center`（スナップした交差点の座標）と `parts[{use, poly}]`（3 区域の用途と多角形）。r を省くと初期の大きさ。答えはウィンドウの郵便受け（GUI のデータ）を通るので、`ui.*` と同じくレイヤーのボタンが画面にあること。町に区域があるか・重なりの判定は、ウィンドウが最後に読んだ区域で見る（区域の一覧はウィンドウを開いている間だけ読み直す）ので、区域を足した・消したあとは一度 `ui.open` してから使う |
+| `ui` | なし | `{written, wall, ui}`。区域のウィンドウが最後に書いた画面の状態: `mode`（idle・pick・size・draw・edit。第 6 段で n1・n2 を外し draw を追加）、`use`（draw の用途 R・C・I・N か無し）、`shape`（rect・poly）、`draft`（`{kind, n（点の数）, held（rect を押している間）, closable（閉じられるか）, pts（rect は p1・p2、poly は点の列）}` か無し）、`buttons`（`{auto, autoText（EZ_ADD_AUTO か EZ_AUTO_CANCEL）, uses（R・C・I・N の順に出ている鍵）, shapes, shapeSel, clearTip（「すぐに消す」に付けたツールチップの鍵: EZ_CLEAR か、押せない間の EZ_CLEAR_ONLY_N）, snapTip（スナップに付けたツールチップの鍵: EZ_SNAP か、自動配置（pick・size）の間の EZ_SNAP_ONLY_POINTS）}`。パネルを最後に組んだときに部品へ渡した鍵をそのまま返す（組む前は `{auto=false}`）。モードを変えた直後で、まだ組み直していなければ前の値。合否は frame の絵で決め、buttons は照らし合わせの参考）、`draftMarks`（いま下書きとして setZone に送っている印の数 `{points, area, line}`。点 0〜2 個で area = 0。line は点 1 つからマウスまでの線の帯で 1、ほかは 0）、`draft.angle`（矩形を回す角度、ラジアン。押したときのカメラから決めた値。読めなければ 0）、`aim`（マウスを最後に点と比べたときの値。`{water（水面の高さ。読めなければ無し。そのときは stdout.txt に `could not read the water's height` が 1 回だけ出る）, hover（つかめる点の番号）, at（その点の画面の px）, mouse（マウスの px）, fallback（画面の位置が読めず m の判定に戻ったか）, edge（マウスの下の線 `{a, b（両端の点の番号）, p（追加される位置、m）, px（その画面の px）, d（マウスからの px）, by（"screen" か "metres"）, ok（点を追加できるか）}`。線の 24 px の外・角の上なら無し）, mark（線の上の印の位置 [x, y]、m。出ていなければ無し）, lost（1 回目のクリックで選択から外れ、ダブルクリックなら戻る区域の id。無ければ無し）}`。読むだけで、カメラは読み直さない）、`selectedDrawn`（選んでいる区域の key のうち、選択の見た目 = 用途の色・alpha 1.0 で描いているものの数。選んでいなければ 0）、`size`（四角の中心から辺まで R、m）、`preview`（下の「ui.preview」）、`rebuilt`（プレビューを作り直した回数）、`option`（size で回転・入れ替えをして選んだ向きの番号 1〜8。選んでいなければ無し）、`tip`（プレビューの上では案内を出してよいか。口が読めるかは見ない）、`keyTip`（下の「ui.keyTip」）、`hover`（`{kind=point|edge|zone, id, i}`）、`drawn`（地図に描いている key の数。ウィンドウが閉じていれば 0）、`dragging`（そのうち、いまドラッグの形（用途の色・alpha 1.0）で描いている区域の key の数。ドラッグが無ければ 0）、`layer`（下の「ui.layer」）、`snap`、`selected`、`drag{i, p}`、`why`、`zones`（ウィンドウが知る区域の数）、`sent`、`open`、`message`（出している断りの札 EZ_WHY_*。町に区域があるときは EZ_WHY_TOWN_HAS_ZONE、町の名前が読めなければ EZ_WHY_TOWN_HAS_ZONE_ANON）、`messageVals`（札の {名前} に入れた値。`town` = 町の名前）、`text`（画面に出した断りの文そのもの。訳を通して値を入れたもの）、`whyTown`（断られた町の entity）、`clear`（「すぐに消す」のトグル）、`waiting`（画面の「作り直し待ち N 本」の N。0 のときは画面に行が出ない。ウィンドウを開いている間だけ新しくなる）。状態が変わったときだけ書く。`dialog` は移行ダイアログ: `{offered, decision（wait・none・show・done）, open, closedBy（button・esc）, text, lines[{mod, n, k}], sent{answer, seq}, why}`。closedBy は onClose で "esc" が入り、続く onClick（ボタン）が "button" に書き換える。ダイアログはウィンドウと別に、レイヤーのボタンの見回り（0.5 秒ごと）が開く。`zoneWindow` は区域のウィンドウ（第 5 段）: `{open, id, zone, type, serial, cls, err}`。open は addWindow が通って、まだ閉じていないか、id はウィンドウの id `hummer_easy_zoning.zone.window`、zone は中身の区域の id（開いていなければ無し。`selected` と同じであること）、type は出している種類の key（EZ_USE_R・EZ_USE_C・EZ_USE_I・EZ_USE_N）、serial は開くたびに 1 増える数（今のウィンドウの番号）、cls は位置のクラス（`hummer-easy-zoning-zone-window` か `hummer-easy-zoning-zone-window-beside-layer`）、err は addWindow・removeWindow が失敗したときの文（無ければ無し。同じ文は stdout.txt に 1 回だけ出る）。ウィンドウが閉じていても読める |
+| `preview` | `{x, y, r?}`（か `{p:[x,y], r?}`） | 第 4 段。その座標にカーソルがあるときのプレビューを、ウィンドウの状態と別の controller で作って返す（ウィンドウが閉じていても通る。区域は作らない）: `{op, preview}`。preview は下の「ui.preview」の欄（`center` は中心の座標。スナップした交差点か、交差点が無ければ x, y そのもの）に加えて `parts[{use, poly}]`（3 区域の用途と多角形）。r を省くと初期の大きさ。答えはウィンドウの郵便受け（GUI のデータ）を通るので、`ui.*` と同じくレイヤーのボタンが画面にあること。町に区域があるか・重なりの判定は、ウィンドウが最後に読んだ区域で見る（区域の一覧はウィンドウを開いている間だけ読み直す）ので、区域を足した・消したあとは一度 `ui.open` してから使う |
 
-ui.preview: `{node（スナップした交差点）, d（カーソルからの距離 m）, radius（R）, angle（四角の向き、ラジアン）, n（区画の数）, uses[1..4]（区画ごとの用途、無ければ "-"）, polys（3 区域の点の数）, ms（最後の作り直しにかかった時間。Clock のマイクロ秒 ÷ 1000）, rebuilt, readR（道路と建物を読んだ円の半径 m）, edges（その円で読んだ道路の数）, buildings（その円で読んだ建物の数）, why}`。ウィンドウは交差点を選んだときに √2·800 m（≈ 1131 m）の円で読み、R が 800 m を超えたときだけ √2·2000 m（≈ 2828 m）で 1 回読み直す（readR で見分ける）。35 m の外・町にもう区域がある・商業か工業が無いときは why（no_node・town_has_zone・no_commercial・no_industrial・empty ほか）。
+ui.preview: `{node（スナップした交差点。交差点でない中心では無し）, free（交差点でない所が中心のとき true）, center（中心の座標）, d（カーソルからの距離 m。free では 0）, radius（R）, angle（四角の向き、ラジアン。free では十字の向きで、区分けに失敗したときも出る）, read（free のときだけ。その回に建物を読み直したら true、前の読みを使い回したら false）, n（区画の数）, uses[1..4]（区画ごとの用途、無ければ "-"）, option（使っている向きの番号 1〜8。建物の数で選んだときも出る）, chosen（回転・入れ替えで選んだ向きなら true）, polys（3 区域の点の数）, ms（最後の作り直しにかかった時間。Clock のマイクロ秒 ÷ 1000）, rebuilt, readR（道路と建物を読んだ円の半径 m）, edges（その円で読んだ道路の数）, buildings（その円で読んだ建物の数）, why}`。ウィンドウは交差点を選んだときに √2·800 m（≈ 1131 m）の円で読み、R が 800 m を超えたときだけ √2·2000 m（≈ 2828 m）で 1 回読み直す（readR で見分ける）。35 m 以内に 3 本以上の道路が集まる交差点が無いときは、カーソルの場所が中心になる（free = true）。free の大きい読みは建物だけで、中心のずれ + √2·R が読んだ円の半径に収まる間は使い回す（円の半径は √2·R が 1131 m 以下なら 1131 m、超えたら 2828 m。pick に入り直すと捨てる）。`preview` は毎回新しい controller で読むので、使い回しは `ui.pick`・`ui.size` で見る。町にもう区域がある・商業か工業が無いとき・道路を読む口が無いか表を返さないときは why（town_has_zone・no_reader・no_node・no_commercial・no_industrial・empty ほか）。
+
+ui.keyTip: `{shown（マウスのそばの案内を出しているか）, text（その文。2 行）, rotate・swap（表示しているキーの名前。size に入るたびに api.util.getKeyName で読み、読めなければ Ctrl・Shift）, readable（最後の step で 2 つのキーの口を真偽値で読めたか。size にまだ入っていなければ無し）, err（口がエラーを返したときの文。同じ文は stdout.txt に 1 回だけ出る）}`。
 
 ui.layer: `{assist（レイヤーのボタンの列を EZ が ConstructionMenuAssist にしているか、bool）, assistKind（"ConstructionMenuAssist" か "StandaloneTool"）, before（EZ を開く前に開いていたレイヤーのタグ、または "none"・"unknown"）, opened（開いたボタンの id。町のレイヤー menu.layers.townsButton）, restored（閉じたときにしたこと: close・open:<ボタンの id>・keep（前が町のレイヤーか読めなかった。畳むと町のレイヤーも閉じるので開き直す）・reopen:<ボタンの id>（プレイヤーが開いている間に別のレイヤーに変えていた。畳むとそれも閉じるので、そのレイヤーを開き直す）・none（プレイヤーが開いている間にレイヤーを閉じていた、または layers.BUTTON に無いタグのレイヤーに変えていたので触らない。後者は、いまの読み方（layers.read が返すのは layers.TAGS のどれか・none・unknown）では起きない）・skip（建設メニューが見えていて町のレイヤーを開かなかった））, now（今開いているレイヤーのタグか "none"。ui を読むたびに読み直す）}`。G4-1 は「assist = true」、G4-9 は「ConstructionMenuAssist／StandaloneTool」と書くので、両方を出している。
 | `migrate` | なし | 移行ダイアログの中身を、ダイアログを開かずに読む。GUI の Lua で Town Zoning（tz）・Smart Zoning（sz）の state を読み、`migrate.offer` を作る: `{offer, sources[{mod, found, moved, lost, why}], zones, pending, why}`。offer は移せる区域があるか、zones は移す区域の件数（中身は出さない）、pending は元の MOD の entity はあるが state がまだ読めない（nil・読めない）か、why は MOD ごとの読めなかった理由（`no_mod`・`no_state`・`read_error`）。ダイアログの判定は pending の間 wait |
@@ -102,10 +104,11 @@ state.last（イベントごとに上書き。e2e の命令は自分の seq が 
 
 | 命令 | 引数 | 何をするか |
 |---|---|---|
-| `e2e.add` | `{node, radius}` か `{p:[x,y], radius}` | 交差点に自動の区域を作る（p なら近い node を探す）。ext が GUI の Lua で getClosestTown を読み、`town` を入れて送る。読む座標は p があれば p、無ければ node の座標。読めなければ town 無しで送り、ゲームは通して stats.townless に数える。同じ町にもう自動の区域があれば `why="town_has_zone"` で断り、last に `town`（町）と `id`（今の区域）が入る |
+| `e2e.add` | `{node, radius, option?}` か `{p:[x,y], radius, option?}` か `{free:[x,y], angle, radius, option?}` | 交差点に自動の区域を作る（p なら近い node を探す）。option は向きの番号 1〜8（`ui.preview.option` と同じ番号）。省く・1〜8 の整数でないときは建物の数で選ぶ。free なら交差点を探さず、その場所を中心に、angle（ラジアン。無い・数でないときは 0）の向きの十字で分ける。free があれば node・p より優先し、座標でない free はそのまま送って `why="bad_point"` で断られる。ext が GUI の Lua で getClosestTown を読み、`town` を入れて送る。読む座標は、free があれば free だけ、無ければ p、それも無ければ node の座標。読めなければ town 無しで送り、ゲームは通して stats.townless に数える。同じ町にもう自動の区域があれば `why="town_has_zone"` で断り、last に `town`（町）と `id`（今の区域）が入る |
 | `e2e.addN` | `{p1:[x,y], p2:[x,y], clear}` | 対角線の 2 点で N の矩形を作る。clear は true のときだけ「すぐに消す」（面した道路を作り直し待ちに入れる）。省く・true 以外は切（建設中の建物の取り消しだけ） |
 | `e2e.addDrawn` | `{use, poly:[[x,y],...], clear?, shape?}` | 手で描いた区域を、GUI を通さずに送る（use は R・C・I・N、shape は rect・poly、clear は N だけ）。形の判定はゲームスクリプトの game.addDrawn。state の zones の要約に `hand`（rect・poly）、`last.n`（通ったときの点の数）。手描きの R・C・I は kind = auto で node・town・radius が無い |
 | `e2e.remove` | `{id}` | 区域を消す |
+| `e2e.setUse` | `{id, use}` | 区域の種類を変える（use は R・C・I）。画面の種類のボタンと同じイベント `hummer_easy_zoning.setUse`。通ると `last` は ok・id・use、同じ種類なら `same: true` も付いて何も変わらない。無い id は `why="no_zone"`、N の区域・N やほかの use は `why="bad_use"`。変えた区域は state の zones の要約に `useSet: true` |
 | `e2e.move` | `{id, i, p:[x,y], snap}` | 点 i を p へ（snap は true/false、初期 false） |
 | `e2e.addPoint` | `{id, i, j?, p:[x,y], snap}` | 点 i と次の点（j を書けば点 j）の間の辺に点を追加 |
 | `e2e.delPoint` | `{id, i}` | 点 i を削除 |
@@ -121,10 +124,11 @@ state.last（イベントごとに上書き。e2e の命令は自分の seq が 
 | 命令 | 引数 |
 |---|---|
 | `ui.open`・`ui.close`・`ui.view` | なし。開いたままの `ui.open` は開き直さず（push しない）、答えに `already: true` を付ける（開いていなければ already は無い） |
-| `ui.mode` | `{mode: "pick"|"R"|"C"|"I"|"N"|"idle", shape?: "rect"|"poly"}`（第 6 段。pick は主ボタン、R・C・I・N は手で描く用途。ほかの値は `bad mode`。交差点の位置は `ui.pick`、区域の編集は `ui.select`） |
+| `ui.mode` | `{mode: "pick"|"R"|"C"|"I"|"N"|"idle", shape?: "rect"|"poly"}`（第 6 段。pick は主ボタン、R・C・I・N は手で描く用途。ほかの値は `bad mode`。中心の位置は `ui.pick`、区域の編集は `ui.select`） |
 | `ui.shape` | `{shape: "rect"|"poly"}`（描き方の切り替え。ほかの値は `bad shape`）。描くのは rect が `ui.drag {from, to}`、poly が `ui.click {p}`（点の追加。最初の点の近くで閉じる）・`ui.double {p}`（閉じる）・`ui.right {p}`（最後の点を外す） |
-| `ui.pick` | `{p:[x,y]}` か `{x, y}`。「区域を追加」の「交差点」を押し、カーソルを p に動かしたのと同じ（プレビューを作る） |
-| `ui.size` | `{p:[x,y]}` か `{x, y}`。pick の交差点でクリックして中心を決め、カーソルを p に動かしたのと同じ（中心から p までが R）。スナップしていないとき、町に区域があるとき、3 本以上の道路が集まる交差点でないときは、中心を決めずに「no junction picked (<why>)」で断る（mode は pick のまま） |
+| `ui.pick` | `{p:[x,y]}` か `{x, y}`。「自動配置」を押し、カーソルを p に動かしたのと同じ（プレビューを作る。35 m 以内に交差点が無ければ p が中心） |
+| `ui.size` | `{p:[x,y]}` か `{x, y}`。pick の場所でクリックして中心を決め、カーソルを p に動かしたのと同じ（中心から p までが R）。交差点でない所でも進む。町に区域があるとき・道路を読む口が無いか表を返さないときは、中心を決めずに「no centre picked (<why>)」で断る（mode は pick のまま） |
+| `ui.rotate`・`ui.swap` | なし。size の間の Ctrl（90 度回転）・Shift（商業と工業の入れ替え）と同じ関数を、キーを送らずに呼ぶ。答えの `consumed` は、プレビューを作り直したら true（待っていた大きさを先に作っただけで、向きは変わらないこともある。向きは `option` で見る）。size でなければ「not sizing」で断る |
 | `ui.confirm` | なし。size のクリックと同じ道で区域を送る（R は今のまま）。size でなければ「not sizing」で断る。商業か工業の無い R では送らず size のまま |
 | `ui.cancel` | なし。右クリック・Esc と同じ取り消し（pick・size・edit から idle） |
 | `ui.select`・`ui.deselect` | `{id}`・なし。区域をクリックで選んで編集に入る／選択を外す |
@@ -140,6 +144,7 @@ state.last（イベントごとに上書き。e2e の命令は自分の seq が 
 | `ui.zoneClose` | なし。区域のウィンドウの ✕（onClose）と同じ道。選択が外れる（第 5 段。区域のウィンドウ 4 つの命令は、区域のウィンドウが開いている間だけ通り、閉じていれば「no zone window」で断る） |
 | `ui.zoneBack` | `{both: true|false}`（省けば false）。区域のウィンドウの中の Esc（IA_MENU_BACK）と同じ道（controller.back）。`both: true` は、同じ 1 回の Esc が EZ ウィンドウの back にも届いた場合で、続けて同じ S.step で EZ の back を通す（畳みで取られ、EZ は開いたまま） |
 | `ui.zoneDelete` | なし。区域のウィンドウの「削除」の onClick と同じ道。答えに送ったイベント（`event`・`param`・`sent`）が付く |
+| `ui.zoneUse` | `{use: "R"|"C"|"I"}`。区域のウィンドウの種類のボタンの onClick と同じ道。答えに送ったイベント（`event`・`param`・`sent`）が付く。建設禁止の区域では「this zone's type cannot be changed」、ウィンドウが閉じていれば「no zone window」で断る |
 | `ui.zoneStaleClose` | `{serial}`。前に開いていたウィンドウ（その serial）の onClose を、遅れて呼んだのと同じ道。serial が今のウィンドウと違えば何もしない。同じなら ✕ と同じ道（serial を見るのはこの入口だけ。✕ そのものは S.zw.open といま見えている区域で決める。ただし、閉じてすぐ開き直したときは、前の ✕ の遅れた知らせを 30 step の間だけ無視する） |
 | `ui.mouse` | `{type: "Moved"|"Pressed"|"Released"|"Clicked"|"DoubleClicked", x, y, button?}`（x・y は画面の px で、`ui` の aim の mouse・at・edge.px と同じ座標。`frame` の絵の px と同じかは未確認。button は 0 = 左（初期）・1・2 = 右）。ゲームが呼ぶのと同じマウスの処理を通すので、角と線の当たりを画面の px で測る（`ui.click`・`ui.double` は世界の座標で、px の判定を通らない）。答えの `consumed` は、処理が返した値（true = ゲームに渡さない）。イベントは処理の中で送るので `event`・`sent` は付かない。ダブルクリックは Pressed・Released・Clicked・Pressed・DoubleClicked・Released・Clicked の順に 7 回。命令ごとに印を全部描き直すので、時間の計測には使わない |
 | `ui.migrate` | `{answer: "add"|"skip"}`。移行ダイアログのボタンと同じ道（onClose → onClick）。ウィンドウが閉じていても通る。ダイアログが出ていなければ「no migrate dialog」で断られる |
@@ -313,9 +318,10 @@ state.last（イベントごとに上書き。e2e の命令は自分の seq が 
   - `ui` の answer の message が無い。
 - 町の断り: 区域を残したまま、`ui.mode {mode:"pick"}`（答えのあと idle に戻るため）→ T 字路 (406,57) を `ui.pick {p:[406,57]}` → `ui.confirm` で送る。
   - 合格: ui の message が EZ_WHY_TOWN_HAS_ZONE（町の名前が読めないときは EZ_WHY_TOWN_HAS_ZONE_ANON）、messageVals.town が町の名前、text が画面に出た文で、zones が増えない。frame の絵も撮る。
-- 断りの道: 町の断りのあと、区域を消してから、`ui.mode {mode:"pick"}`（答えのあと idle に戻るため）→ `ui.pick {p:<道路の途中>}` → `ui.confirm` を送る（2026-12-18 の e2e（zoning-3） では (419,-150)）。区域が残っていると、町の断り town_has_zone が先に出る（2026-12-18 の e2e（zoning-3））。
-  - 合格: ui の message が EZ_WHY_NOT_JUNCTION か EZ_WHY_NO_NODE になる。
-  - 選び直し: 続けて同じ場所で `ui.pick {p:<道路の途中>}` → `ui.size {p:<そこから 300 m>}` を送る。合格: 「no junction picked (not_junction)」か「no junction picked (no_node)」で断り、ui の mode は pick のまま、sent が増えない。そのまま（`ui.cancel` を挟まずに）`ui.pick {p:<3 本以上の交差点>}` → `ui.size` を送る。合格: mode が size になる。
+- 交差点でない所: 町の断りのあと、区域を消してから、`ui.mode {mode:"pick"}`（答えのあと idle に戻るため）→ `ui.pick {p:<道路の途中>}`（2026-12-18 の e2e（zoning-3） では (419,-150)）→ `ui.size {p:<そこから 300 m>}` → `ui.cancel`。区域が残っていると、町の断り town_has_zone が先に出る（2026-12-18 の e2e（zoning-3））。
+  - 合格: ui.pick の preview で `free == true`、node が無い。ui.size のあと mode が size。配置までの確認は「F. 交差点でない所」。
+- 断りの道: 続けて `e2e.add {node:<道路が 2 本以下の点>, radius:300}`。画面の操作では not_junction は出ない（その場所が中心になる）ので、試験用の口で見る。
+  - 合格: `last.why` が not_junction で、zones が増えない。
 - 作り直し待ちの表示: wait に項目があるとき、ウィンドウを開いて読むと、ui の waiting が state の wait の本数と同じ（0 のときは行が出ない）。ウィンドウを閉じている間、ui の zones と waiting は 0 を返す（2026-12-18 の e2e（zoning-3）【計測】）。
 - 「すぐに消す」のトグル: `ui.clear {on:true}` → ui の clear が true。`ui.mode {mode:"N", shape:"rect"}` → `ui.drag {from:<角>, to:<対角>}` で作った N（第 6 段で N もドラッグで描く）の state.zones の clear が true。`ui.clear {on:false}` で戻す。
 - frame でウィンドウが開いた絵を撮る。
@@ -339,7 +345,7 @@ state.last（イベントごとに上書き。e2e の命令は自分の seq が 
   - 合格: `layer.assist == true`、`layer.assistKind == "ConstructionMenuAssist"`、`layer.opened == "menu.layers.townsButton"`、`layer.now == "menu.layers.towns"`、`open == true`。絵: 町のレイヤーの色の地図と EZ ウィンドウ。
   - あわせて記録する: `layer.before` が none か読めたタグか（unknown なら collectSubjectStates でタグが読めていない）。`layer.now` は ui を読むたびに isVisibleRecursive("menu.layers.window") と collectSubjectStates で読み直すので、now が towns なら、その id とタグの読み方が効いている【推測: どちらも G4-1 で確定する】。
 - **G4-2 プレビューの計算**: `preview {x: 432, y: -31}`（十字路から 20 m）と `preview {x: 452, y: -31}`（40 m）。
-  - 合格: 20 m: `preview.node == 19205`、`#parts == 3`（用途 R・C・I が 1 つずつ）、`0 < ms ≤ 50`。40 m: node が無く why が no_node。ms が 50 を超えたらプレビューの作り方を切り替える材料に、0 なら不合格として手動 1 に回す。
+  - 合格: 20 m: `preview.node == 19205`、`#parts == 3`（用途 R・C・I が 1 つずつ）、`0 < ms ≤ 50`。40 m（35 m の外）: node が無く、`free == true`、`center` が (452,-31)。ms が 50 を超えたらプレビューの作り方を切り替える材料に、0 なら不合格として手動 1 に回す。
 - **G4-3 置いて確定**: `ui.pick {x: 432, y: -31}` → `ui.size {x: 712, y: -31}`（中心から 300 m）→ `ui`・frame → `ui.confirm` → `$T run --days 1` → `state`・`zone {id}`（3 つとも）。
   - 合格: 確定の前に `ui.size == 300`、`mode == "size"`、絵に四角の 3 区域のプレビュー。確定のあと zones が 3 増え（用途 R・C・I が 1 つずつ、`group` が同じ、`angle` が同じ）、住宅の区域は parcels が 1 つ（2 象限が 1 つの多角形）で、絵に住宅の 2 象限の間の線が無い。`angle` が十字路から出る辺のうち最初の区間がいちばん長い辺の向き（`road --inspect-node 19205` で読んだ辺の長さから）。3 区域の多角形と用途が、同じ R の `preview {x: 432, y: -31, r: 300}` の parts と同じ（点ごとに ±0.01 m）。`mode == "idle"`。
 - **G4-4 取り消し**: 町に区域が無いうちに `ui.pick {x: 406, y: 77}` → `ui.cancel`、`ui.pick {x: 406, y: 77}` → `ui.size {x: 406, y: 357}` → `ui` → `ui.cancel`。
@@ -393,6 +399,52 @@ R の上限を 800 m から 2000 m にしたので、1 回の区域づくり（�
 - **L4 ログ**: stdout.txt に ERROR と Lua のエラーが 0 行。`build slow` の行が出ていれば、その ms と数を記録する。
 - 合格の目安の根拠: build は確定の 1 クリックで 1 回だけ走るので、0.5 秒までの止まりはプレイヤーが許せる範囲とみた【推測】。preview は、800 m までは R が 50 m 変わるたびに作り直す（50 ms を目安にしている）。800 m を超えると、ドラッグの手が 0.2 秒止まったときだけ 1 回作り直す（2026-12-22。2000 m で 1 回 178〜185 ms だった【計測】）ので、1 回の時間は合否にせず、作り直しの回数で見る。watch は 1 秒に 1 回、ずっと走るので、今の閾値 20 ms のまま。
 - 結果で決めること: build.ms が 500 を超える・見回りの最大が 20 を超え続けるときは、上限を下げる（例 1500 m）か、読みと split を何回かに分ける。目安の中なら、上限 2000 m のまま出す。
+
+### F. 交差点でない所（F-e1）
+
+交差点でない所を中心にした自動配置。使うセーブは上と同じ。町に区域が無い状態から始め、1 か所ごとに `e2e.remove` で消す。場所は 3 つとも、35 m 以内に 3 本以上の道路が集まる点が無く、R 300 m の四角に商業と工業の建物が入る所を選ぶ: (a) 道路の途中（例 (419,-150)）、(b) 道路の曲がり角、(c) 35 m 以内に道路が無い所。(b)・(c) の座標は、始める前に `road` の読みで決めて記録する。
+
+- **F-1 プレビューから配置まで**（(a)(b)(c) のそれぞれ）: `ui.open` → `ui.pick {p:<場所>}` → frame → `ui.size {p:<場所から x に 300 m>}` → frame → `ui.confirm` → `$T run --days 1` → `state`・`zone {id}`（3 つとも）→ frame。
+  - 合格: ui.pick の preview で `free == true`、node が無く、`center` が送った座標と同じ（±0.01 m）、用途 R・C・I が 1 つずつ。確定のあと zones が 3 増え、node が無く、`angle` がプレビューと同じ。住宅は parcels が 1 つ。多角形と用途が、確定の前の `preview {x, y, r: 300}` の parts と同じ（点ごとに ±0.01 m）。
+  - 向き: (a)(b) は `angle` が、場所からいちばん近い道路の線分の向き（90 度ごとに同じとみて ±1 度。道路の点の座標から計算）。(c) は 0。絵で、(a)(b) の十字が道路に沿っている。
+- **F-2 交差点**: `ui.pick {x: 432, y: -31}`。
+  - 合格: `node == 19205`、free が無く、`center` が十字路の座標。置いた結果は G4-3 で見る。
+- **F-3 時間**: (a) の近くの同じ場所で、R 300・800・2000 m のそれぞれについて記録する。
+  - 1 回目（建物の読みを含む）: `ui.cancel` → `ui.pick {p}`（R は初めの 300 m）の `ms`。800・2000 m は `preview {x, y, r}` の `ms`（毎回読む）。どれも `read == true`。
+  - 2 回目以降（使い回し）: 300 m は、`ui.pick` を 20 m ずつずらして 5 回続ける。800・2000 m は、`ui.pick` のあと `ui.size` でその R にして 1 秒待ち（800 m を超えると、止まってから作り直すため）、R を 50 m 下げて戻す（下げた所と戻した所の `ms`）。`read == false` の値だけを使う。
+  - 読み終わったら `ui.cancel`。合否に入れない。2 回目以降の目安は 50 ms で、超えたら値を見て、直すかを決める。`[EasyZoning] preview slow` の行の数も記録する。
+- **F-4 保存と読み直し**: (a) の区域を残して新しい名前で保存し、読み直して `state`・`zone {id}`。
+  - 合格: 3 つの区域が、保存の前と同じ多角形・用途・angle で残る。`ui.select` で選べ、`e2e.remove` で消せる。
+- **F-5 断り**: 区域が無い状態で `e2e.add {free: [412], radius: 300}` と、`e2e.add {node: 19205, free: "x", radius: 300}`。
+  - 合格: どちらも `last.why == "bad_point"` で、zones が増えない。
+- **F-6 ヒント**: ゲームの言語を日本語と英語にして、それぞれ `ui.mode {mode: "pick"}` → frame。字の大きさは大と標準。終わったら言語と字の大きさを元に戻す。
+  - 合格: EZ_HINT_PICK の文が枠からはみ出さず、単語の途中で折り返さない。
+- **F-7 ログ**: stdout.txt に ERROR と Lua のエラーが 0 行、`Step() failed` が 0 行。
+
+### R. 回転・入れ替えと種類の変更（G-e1・G-e2）
+
+使うセーブは G4 と同じ（十字路 19205 (412,-31)）。町に区域が無い状態から始める。時間を進める前に、試験用の新しい名前で保存する。
+
+- **R-1 キーの口**（最初に、これだけを短く）: `ui.open` → `ui.pick {x: 412, y: -31}` → `ui.size {p: [712,-31]}` → 1 秒待つ → `ui`。
+  - 合格: `keyTip.readable == true`、err が無い、`keyTip.shown == true`。`keyTip.rotate`・`keyTip.swap` の文字をそのまま記録する（getKeyName の返りの形は記録が無い）。
+  - readable が false・無しなら、react.onStep ではキーが読めていない。ここで止めて報告する。
+- **R-2 回転と入れ替え**: R-1 の続き。`ui.rotate` を 4 回、`ui.swap` を 2 回、1 回ごとに `ui`。続けて `ui.rotate` → frame → `ui.size {p: [812,-31]}` → `ui` → frame。
+  - 合格: 回すたびに `preview.uses` が 1 区画ずつ同じ向きへずれ、4 回で初めと同じ。入れ替えは R の区画が変わらず、2 回で戻る。`preview.chosen == true`、大きさを変えても `option` が同じ。`merge_failed` の向きは飛ばすので、その場合は 4 回より早く戻ってよい（絵と option を記録）。絵の色が uses と合う。
+- **R-3 配置**: R-2 の続き。`ui.preview` を控えて `ui.confirm` → `state`・`zone {id}`（3 つとも）→ frame → `e2e.remove` で 3 つとも消す → `ui.open` → `ui.pick`・`ui.size`（R-1 と同じ）→ `ui` → `ui.cancel` → `ui`。交差点でない所（F の (a)）でも、回転 1 回・入れ替え 1 回で同じことをする。
+  - 合格: 区域の用途と多角形が、確定の前の絵・`preview.uses` と一致する。確定のあと `keyTip.shown == false`。次の自動配置は `option` が無く `preview.chosen == false`。取り消しのあと `keyTip.shown == false`、絵にも案内が残らない。
+- **R-4 案内の見た目**: 言語を日本語・英語・ドイツ語、字の大きさを SMALL と LARGE にした 6 通りで、size の frame と、住宅の区域を選んだ frame。案内はカーソルのそばに出るので、`pointer` で地図の上に動かしてから撮る。終わったら言語と字の大きさを元に戻して読み返す。
+  - 合格: 案内の 2 行・EZ_HINT_SIZE・種類の 3 つのボタンが、切れず、はみ出さず、単語の途中で折り返さない（幅の見込みがいちばん厳しいのは英語の LARGE の種類のボタン）。案内がプレビューの色の見分けを隠さない。
+- **R-5 案内とマウス**: size で `ui.mouse {type: "Moved", …}` を場所を変えて 5 回、間に `ui`。
+  - 合格: 案内が出た前後で、size が続けて変わり、mode が size のまま。
+  - `ui.mouse` は onMouse を直接呼ぶ。案内が出ると地図の action（Selector）が作り直されるので、そのあとに本物のマウスの知らせが届くかは、ここまででは分からない。続けて `pointer` で見る: カメラの中央を十字路に置き、`ui.cancel` で mode を idle に戻し、`ui.pick {x: 412, y: -31}` → `ui.size {p: [712,-31]}` → 1 秒 → `ui`（`keyTip.shown == true` を確認し、`size` と `preview.radius` を控える）→ `$T pointer 0.60,0.50`（窓に対する割合。EZ ウィンドウに重ならない地図の上で、窓の端から 0.02 以内には置かない）→ 1 秒 → `ui` → `$T pointer 0.65,0.50` → 1 秒 → `ui` → `ui.rotate` → `$T pointer 0.70,0.50` → 1 秒 → `ui`。`pointer` を始めたら `ui.size`・`ui.mouse` を送らない（送ると、どちらで変わったか分からない）。大きさが上限の 2000 m に張り付くと変わらないので、0.70 でも 800 m に届かない近さのカメラで行う。近すぎても変わらない（大きさは 50 m 刻み、下限 100 m）。目安は、画面の横幅が地図でおよそ 1300〜2700 m（真上に近い向きで中央が十字路のとき、0.60 で 130〜270 m、0.70 で 260〜540 m。概算【推測】）。直前の `ui.size` の 300 m と同じ値になると読み違えるので、`preview.d` も毎回控える。
+  - 合格: `keyTip.shown == true` になったあとも、`pointer` で動かすたびに `ui` の `size` と `preview.radius` が変わり、mode が size のまま。変わらないときは、`ui.pick` だけを送った状態（案内はまだ無い）で `pointer` を動かし、`preview.center` が変わるかを見る。それは変わり、案内が出たあとだけ変わらなければ不具合。
+- **R-6 種類の変更**: `ui.confirm` で区域を作り、住宅の区域を `ui.select` → frame → `ui.zoneUse {use: "C"}` → 1 秒 → `ui`・`zone {id}` → frame。続けて "I"、"R"。N の区域を選んで `ui.zoneUse {use: "R"}`。`e2e.setUse {id: 99999, use: "C"}`、`e2e.setUse {id, use: "N"}`。
+  - 合格: 変えるたびに `zoneWindow.type`・区域の use・地図の色が新しい種類になり、`zoneWindow.open == true`、selected・多角形・rev は同じ、`useSet == true`。N と 2 つの断りでは何も変わらない（why は no_zone・bad_use）。
+- **R-7 前からある建物**: 完成済みの住宅の建物が入る住宅の区域を "C" に変え、建物の id と数を控える → `$T run --days 60` → 同じ id を読む → 保存して読み直し、もう 1 回。
+  - 合格: 変える前に完成していた建物は撤去されない（町の建て替えで消えたものは、撤去の記録に無いことで見分ける）。変えたあとに建ち始めた住宅だけが撤去の対象になる。
+- **R-8 ログ**: stdout.txt に ERROR と Lua のエラーが 0 行、`Step() failed` が 0 行。
+- **R-9 本物のキー**（夜間の e2e の OS の入力か、手動ゲーム内確認）: size で Ctrl を 1 回、Shift を 1 回、それぞれ押して離す。次に Ctrl を 3 秒押したままにする。pick で Ctrl を押したまま中心をクリックし、size に入ってから離して、もう一度押す。最後に、案内が出ている間に本物のマウスを動かし、地図の上を左クリックして確定する。
+  - 合格: 1 回押すごとに 1 回だけ変わる。押したままでは 1 回。押したまま入ったぶんは数えない。カメラ・選択などバニラの操作が一緒に起きない（起きたら何が起きたかを記録）。案内が出たあとも、本物のマウスの動きで大きさが変わり、左クリック 1 回で区域ができる（R-5 の `ui.mouse` と `pointer` では、押したときの知らせが届くかは分からないため）。
 
 ### G5. 第 5 段（G5-1〜G5-9）
 

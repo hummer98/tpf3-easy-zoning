@@ -6,6 +6,7 @@
 --   tf3ctl.py mod hummer_easy_zoning state --read-only
 --   tf3ctl.py mod hummer_easy_zoning zone '{"id": 1}' --read-only
 --   tf3ctl.py --owner me mod hummer_easy_zoning e2e.add '{"node": 19205, "radius": 120}'
+--   tf3ctl.py --owner me mod hummer_easy_zoning e2e.add '{"free": [412, -31], "angle": 0.5, "radius": 300}'
 --   tf3ctl.py --owner me mod hummer_easy_zoning ui.click '{"p": [412, -31]}'
 --
 -- The commands, what they answer, and the e2e steps: docs/e2e.md.
@@ -236,11 +237,18 @@ local pt = proto.point
 local SHAPES = {
 	add = function(a)
 		local node, p = tonumber(a.node), pt(a.p)
-		if node == nil and p == nil then return nil, "add needs node (a junction id) or p [x, y]" end
+		local free = a.free
+		if node == nil and p == nil and free == nil then
+			return nil, "add needs node (a junction id), p [x, y] or free [x, y]"
+		end
 		-- the town where the window would read it: at p, else at the node
-		-- (a node only is no click; its own place stands in for one)
+		-- (a node only is no click; its own place stands in for one). With
+		-- free only there. free goes out as given: a broken one is for the
+		-- game script to refuse, which is what a test asks for
 		local at = p
-		if not at then
+		if free ~= nil then
+			at = pt(free)
+		elseif not at then
 			local ok, xy = pcall(env.nodeXY, node)
 			at = ok and type(xy) == "table" and xy or nil
 		end
@@ -249,7 +257,8 @@ local SHAPES = {
 			local ok, t = pcall(env.townAt, at[1], at[2])
 			if ok then town = tonumber(t) end
 		end
-		return { node = node, p = p, radius = tonumber(a.radius), town = town }
+		-- option as given too: make leaves out one that is not 1 to 8
+		return { node = node, p = p, free = free, angle = a.angle, radius = tonumber(a.radius), town = town, option = a.option }
 	end,
 	addN = function(a)
 		local p1, p2 = pt(a.p1), pt(a.p2)
@@ -282,6 +291,12 @@ local SHAPES = {
 		local id = tonumber(a.id)
 		if id == nil then return nil, "remove needs id" end
 		return { id = id }
+	end,
+	setUse = function(a)
+		-- the type goes out as given: the refusals are the game script's
+		local id = tonumber(a.id)
+		if id == nil then return nil, "setUse needs id and use" end
+		return { id = id, use = a.use }
 	end,
 	move = function(a)
 		local id, i, p = tonumber(a.id), tonumber(a.i), pt(a.p)
@@ -381,10 +396,11 @@ local commands = {
 		description = "what the migration dialog offers: Town Zoning's and Smart Zoning's zones, counted" },
 }
 local EVENT_HELP = {
-	add = "{node | p, radius}: an auto zone around a junction (the town read at p, else at the node)",
+	add = "{node | p | free, angle, radius, option}: an auto zone around a junction, or around the place free itself with its cross turned by angle (radians); the town read at free, at p, else at the node; option 1 to 8 names the parcels of commercial and industrial (the preview's option), left out the buildings choose",
 	addN = "{p1, p2, clear}: an N zone between two corners (clear: rebuild its streets now, off when left out)",
 	addDrawn = "{use, poly, clear, shape}: a zone drawn by hand (use R, C, I or N; poly [[x, y], ...]; clear for N, off when left out; shape rect or poly)",
 	remove = "{id}: remove a zone",
+	setUse = "{id, use}: change a zone's type to R, C or I (not of or to a no building zone)",
 	move = "{id, i, p, snap}: move point i",
 	addPoint = "{id, i, [j], p, snap}: add a point on the edge after point i",
 	delPoint = "{id, i}: delete point i",
@@ -397,7 +413,7 @@ for key, help in pairs(EVENT_HELP) do
 end
 -- the probe's own names for two of the window's operations: preview reads, layer.open fires the layer bar's open
 commands.preview = { tag = "reads", run = function(args, ctx) return sendUi("preview", args, ctx) end,
-	description = "{x, y, r?}: the junction preview the mouse at x, y would show (node, d, the three zones, ms); changes nothing" }
+	description = "{x, y, r?}: the auto zones' preview the mouse at x, y would show (node or free, center, angle, d, the three zones, ms, read: whether the buildings were read again); changes nothing" }
 commands["layer.open"] = { tag = "changes", run = function(args, ctx) return sendUi("layer", args, ctx) end,
 	description = "{layer}: open a data layer as its button does (openLayerRidge, stack true); read it back in ui.layer" }
 local OWN_NAME = { preview = true, layer = true }

@@ -7,6 +7,26 @@ All notable changes to Easy Zoning are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
+### Added
+- Auto zone: the center can be anywhere, not only a junction. With no
+  junction within 35 m, the place you click is the center and a straight
+  cross splits the square, in line with the nearest road within 35 m. Its
+  borders can run through the middle of buildings and lots. Near a junction,
+  nothing changes.
+- Auto zone: while you set the size, Ctrl rotates the four quarters by 90°
+  and Shift swaps commercial and industrial. A note beside the cursor names
+  the two keys. Press neither and the existing buildings choose, as before.
+- A zone's type can be changed between residential, commercial and
+  industrial in its window. Buildings finished before the change stay until
+  the town rebuilds them; those under construction and later ones follow the
+  new type. No building zones keep their type.
+
+### Changed
+- Auto zone: the hint says that a click sets the center, and that it snaps
+  to a junction nearby; while you set the size, it names the two keys.
+
 ## [0.4.0] - 2026-12-29
 
 ### Changed

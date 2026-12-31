@@ -56,6 +56,35 @@ for k = 1, 4 do
 end
 assign.OPTIONS = OPTIONS
 
+-- The number of a way as the caller may have it (an event's parameter, a
+-- save): 1 to 8, or nil.
+function assign.option(o)
+	if type(o) == "number" and OPTIONS[o] then return o end
+	return nil
+end
+
+local function optionOf(com, ind)
+	for k, o in ipairs(OPTIONS) do
+		if o.com == com and o.ind == ind then return k end
+	end
+	return nil
+end
+
+-- The way with commercial and industrial each one parcel further, always
+-- the same way round, so four turns come back; the centre and the borders
+-- stay, only the uses move. nil for no way.
+function assign.rotate(o)
+	local w = OPTIONS[assign.option(o) or 0]
+	return w and optionOf(w.com % 4 + 1, w.ind % 4 + 1) or nil
+end
+
+-- The way with commercial and industrial exchanged; the two residential
+-- parcels stay.
+function assign.swap(o)
+	local w = OPTIONS[assign.option(o) or 0]
+	return w and optionOf(w.ind, w.com) or nil
+end
+
 local function amount(v)
 	-- a capacity cannot be below 0; a broken one counts as nothing
 	v = num(v)
@@ -65,6 +94,8 @@ end
 -- counts = { {res, com, ind} per parcel, 4 parcels counter-clockwise };
 -- opts.mode = "amount" (the user's choice, 2026-12-18) or "share" (kept to
 -- compare in tests).
+-- opts.option = the way the player chose (1 to 8, turned or swapped in the
+-- preview); left out, the buildings choose as below.
 -- Commercial and industrial go on two neighbouring parcels, residential on
 -- the other two, which then merge into one zone. Of
 -- the 8 ways the one with the most commercial in its C parcel plus
@@ -73,7 +104,9 @@ end
 -- Returns { uses = {"R"|"C"|"I"|false...}, why = { {res, com, ind, share,
 -- rule, tie} }, mode, reason = nil|empty|no_commercial|no_industrial|
 -- not_four, pick = {com, ind, res = {a, b}, score, total, option},
--- scores = {8 numbers} }. With a reason every use is false: the user
+-- scores = {8 numbers} }; of a chosen way pick = {com, ind, res, option,
+-- chosen = true} and no rule, tie or scores, which tell why the buildings
+-- chose. With a reason every use is false: the user
 -- chose to make nothing where a use is missing ("アラート出してつくらない。
 -- 意味がないから。", 2026-12-20), so the caller makes no zone.
 function assign.assign(counts, opts)
@@ -114,6 +147,21 @@ function assign.assign(counts, opts)
 		r.reason = reason
 		if reason == "no_commercial" then r.notes.no_commercial = true end
 		if reason == "no_industrial" then r.notes.no_industrial = true end
+		return r
+	end
+
+	local chosen = assign.option(type(opts) == "table" and opts.option or nil)
+	if chosen then
+		local o = OPTIONS[chosen]
+		local res = {}
+		for i = 1, 4 do
+			if i ~= o.com and i ~= o.ind then
+				r.uses[i] = "R"
+				res[#res + 1] = i
+			end
+		end
+		r.uses[o.com], r.uses[o.ind] = "C", "I"
+		r.pick = { com = o.com, ind = o.ind, res = res, option = chosen, chosen = true }
 		return r
 	end
 

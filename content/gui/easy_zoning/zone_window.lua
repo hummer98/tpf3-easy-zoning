@@ -1,5 +1,6 @@
 -- The zone window: opened beside the Easy Zoning
--- window while a zone is selected, with the zone's type and "Remove".
+-- window while a zone is selected, with the zone's type (three buttons
+-- that change it; a no-building zone's is only named) and "Remove".
 --
 -- It opens under its own key with the window api's addWindow and closes
 -- with removeWindow (as the migration dialog), so other mods' windows stay
@@ -16,19 +17,18 @@ zoneWindow.CLASS = "hummer-easy-zoning-zone-window"
 zoneWindow.CLASS_BESIDE = zoneWindow.CLASS .. "-beside-layer"
 
 -- the type's picture, by its text key (controller.USE): Town Zoning's
--- town building categories and its no-build grass; the delete button's
--- trash bin as vanilla's entity windows (entity_window_util.tl 426)
+-- no-build grass, the others being buttons (uses below); the delete
+-- button's trash bin as vanilla's entity windows (entity_window_util.tl 426)
 zoneWindow.TYPE_ICON = {
-	EZ_USE_R = "::/gui/construction/menu/menu_categories/category_town_buildings_res.tga",
-	EZ_USE_C = "::/gui/construction/menu/menu_categories/category_town_buildings_com.tga",
-	EZ_USE_I = "::/gui/construction/menu/menu_categories/category_town_buildings_ind.tga",
 	EZ_USE_N = "::/gui/construction/menu/filter_categories/grass.tga",
 }
 zoneWindow.DELETE_ICON = "::/gui/entity_window/icons/symbol_trash_bin.tga"
 
 -- The recipe, from the game's react, builtin and gui_react_util (the
 -- spacer). params: title,
--- typeText, type (its key, for the picture), cls, removeText and onDelete
+-- typeText, type (its key, for the picture), uses ({ use, key, text } for each
+-- type it can be changed to, nil for a zone whose type stays) and onUse(use),
+-- cls, removeText and onDelete
 -- (the caller's way out, run by the click), onClose (the ✕) and onBack
 -- (Esc while the window has focus). Remove is made here, not by the caller: react makes a part only while a recipe's
 -- function runs (react.lua 301 asserts it [ソース, 40464]), and the
@@ -41,13 +41,45 @@ function zoneWindow.build(react, builtin, gui_react_util)
 			scaling = builtin.type.ImageViewScaling.AutoFit }
 	end
 	local function row(children) return builtin.BoxLayout{ orientation = H, children = children } end
+	-- the types to change to, the zone's own pressed: the Easy Zoning
+	-- window's type buttons (the same class). selected is always given, as
+	-- builtin's group then shows it over the one it kept from a click
+	-- [ソース, builtin.lua 825, 40464]: a change the game script refuses
+	-- leaves the button of the type the zone has
+	local function useGroup(params)
+		local buttons, selected = {}, -1
+		for i, u in ipairs(params.uses) do
+			if u.key == params.type then selected = i end
+			buttons[i] = { content = row({
+				builtin.Component{ meta = {
+					class = "hummer-easy-zoning-swatch, hummer-easy-zoning-swatch-" .. u.use:lower() } },
+				text(u.text),
+			}) }
+		end
+		return builtin.ToggleButtonGroup{
+			meta = { class = "hummer-easy-zoning-uses" },
+			buttons = buttons,
+			selected = selected,
+			-- a zone always has a type
+			deselectAllowed = false,
+			onValueChange = function(index)
+				local u = params.uses[index]
+				if u then params.onUse(u.use) end
+			end,
+		}
+	end
 	local Body = react.RegisterRecipe("HummerEasyZoningZoneBody", function(params)
 		-- its own Esc: the Easy Zoning window's does not reach a window
 		-- that has the focus [推測]
 		react.useInputAction("IA_MENU_BACK", react.iaHandler(function() params.onBack() end))
-		-- no picture for a type without one (a nil would end the row's list)
-		local pic = zoneWindow.TYPE_ICON[params.type]
-		local typeRow = pic and { icon(pic), text(params.typeText) } or { text(params.typeText) }
+		local typeRow
+		if params.uses then
+			typeRow = useGroup(params)
+		else
+			-- no picture for a type without one (a nil would end the row's list)
+			local pic = zoneWindow.TYPE_ICON[params.type]
+			typeRow = row(pic and { icon(pic), text(params.typeText) } or { text(params.typeText) })
+		end
 		-- the legend's padding as the Easy Zoning window's (layer.css.lua),
 		-- not LayerLegendWrapper: wrapped in it, the window did not open
 		-- ([計測, 40464])
@@ -56,7 +88,7 @@ function zoneWindow.build(react, builtin, gui_react_util)
 			layout = builtin.BoxLayout{
 				orientation = V,
 				children = {
-					row(typeRow),
+					typeRow,
 					-- bottom right, secondary with a red trash bin, as Town
 					-- Zoning's "Delete zone"
 					row({

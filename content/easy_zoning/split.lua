@@ -805,4 +805,26 @@ function split.split(net, centerId, R, angle)
 	return { ok = true, center = c, radius = R, angle = ang, lines = lines, parcels = parcels, trace = log }
 end
 
+-- The same area around a centre that is no junction: four straight lines at
+-- right angles (angle in radians, nil = 0), no street followed. Returns
+-- split.split's shape, the lines' why "straight" and their edges empty.
+function split.cross(center, R, angle)
+	if R == nil then R = split.DEFAULT_RADIUS end
+	if not finite(R) or R <= 0 then return { ok = false, why = "bad_radius" } end
+	local ang = angle
+	if ang == nil then ang = 0 end
+	if not validPt(center) or not finite(ang) then return { ok = false, why = "bad_input" } end
+	local c = { center[1], center[2] }
+	local quarter = TAU / 4
+	local lines = {}
+	for k = 1, 4 do
+		-- from the first arm east on, the order split.split gives its lines in
+		local a = ang % quarter + (k - 1) * quarter
+		lines[k] = { pts = { c, geom.rayToSquare(c, a, c, R, ang) }, why = "straight", edges = {}, angle = a }
+	end
+	local parcels = buildParcels(lines, c, R, ang)
+	if not parcelsOk(parcels, R) then return { ok = false, why = "degenerate" } end
+	return { ok = true, center = c, radius = R, angle = ang, lines = lines, parcels = parcels, trace = {} }
+end
+
 return split

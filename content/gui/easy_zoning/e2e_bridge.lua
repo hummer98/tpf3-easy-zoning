@@ -36,9 +36,11 @@ bridge.env = {
 -- and optional: nameOf(town) -> name, T(key) -> text, waiting() -> count,
 -- drawn() -> keys on the map, layer() -> the layer bar's state,
 -- aim() -> what the mouse was last measured with,
+-- keyTip() -> the note of size's two keys (shown, text, readable),
 -- zoneWindow() -> the zone window's state, and the zone window's ways:
 -- zoneClose() (its ✕), zoneBack(both) (its Esc), zoneDelete() (its
--- Remove) -> the event sent or nil, zoneStale(serial) (an older ✕),
+-- Remove) -> the event sent or nil, zoneUse(use) (its type buttons) -> the
+-- same, or false for a zone without them, zoneStale(serial) (an older ✕),
 -- mouse(type, x, y, button) -> what the window's own mouse handler returned }
 local ui = nil
 -- the last state written (game.encode), so an unchanged window writes nothing
@@ -82,7 +84,7 @@ function bridge.view(u)
 	-- the keys drawn on the map and the layer bar's state (the layer
 	-- script's)
 	-- and the zone window
-	for _, k in ipairs({ "drawn", "dragging", "layer", "zoneWindow", "buttons", "draftMarks", "selectedDrawn", "aim" }) do
+	for _, k in ipairs({ "drawn", "dragging", "layer", "zoneWindow", "buttons", "draftMarks", "selectedDrawn", "aim", "keyTip" }) do
 		if type(u[k]) == "function" then
 			local ok, x = pcall(u[k])
 			if ok then v[k] = plain(x) end
@@ -118,7 +120,6 @@ function bridge.apply(u, op, a)
 		-- read only: a controller of its own, the window's state left alone
 		local pv = controller.previewAt(c, a.p, a.r)
 		local out = controller.plainPreview(pv) or {}
-		out.center = pv.center
 		out.parts = {}
 		local m = type(pv.made) == "table" and pv.made or {}
 		for k, part in ipairs(m.parts or {}) do
@@ -137,7 +138,7 @@ function bridge.apply(u, op, a)
 		if not u.isOpen() then return nil, "the window is not open (send open first)" end
 		-- the zone window's own ways: only while it shows, as the player
 		-- can press them only then
-		if op == "zoneClose" or op == "zoneBack" or op == "zoneDelete" or op == "zoneStaleClose" then
+		if op == "zoneClose" or op == "zoneBack" or op == "zoneDelete" or op == "zoneUse" or op == "zoneStaleClose" then
 			local zw = type(u.zoneWindow) == "function" and u.zoneWindow() or nil
 			if type(zw) ~= "table" or zw.open ~= true then return nil, "no zone window" end
 		end
@@ -179,10 +180,14 @@ function bridge.apply(u, op, a)
 		if c.mode ~= "pick" then controller.setMode(c, "pick") end
 		controller.move(c, a.p)
 	elseif op == "size" then
-		-- the click on the junction, then the mouse at p
+		-- the click that sets the centre, then the mouse at p
 		if c.mode == "pick" then controller.click(c, c.pickAt and c.pickAt.center or a.p) end
-		if c.mode ~= "size" then return nil, "no junction picked (" .. tostring(c.why) .. ")" end
+		if c.mode ~= "size" then return nil, "no centre picked (" .. tostring(c.why) .. ")" end
 		controller.move(c, a.p)
+	elseif op == "rotate" or op == "swap" then
+		-- what the key does, without the key
+		if c.mode ~= "size" then return nil, "not sizing (send pick and size first)" end
+		consumed = controller.turn(c, op)
 	elseif op == "confirm" then
 		-- size's click where the mouse is (the size stays as set)
 		if c.mode ~= "size" or not c.pickAt then return nil, "not sizing (send pick and size first)" end
@@ -225,6 +230,10 @@ function bridge.apply(u, op, a)
 	elseif op == "zoneDelete" then
 		-- the button's own click sends it: reported below, not sent again
 		deleted = u.zoneDelete()
+	elseif op == "zoneUse" then
+		-- through the button's click, so a refusal is the player's too
+		deleted = u.zoneUse(a.use)
+		if deleted == false then return nil, "this zone's type cannot be changed" end
 	elseif op == "zoneStaleClose" then
 		u.zoneStale(a.serial)
 	elseif op == "mouse" then

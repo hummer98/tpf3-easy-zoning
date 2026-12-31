@@ -434,6 +434,38 @@ function zones.find(s, id)
 	return nil
 end
 
+-- Whether zone id can take the type use: the zone (and "same" when every
+-- parcel has it already), or nil and why. A no building zone is another
+-- kind (its streets are held), so neither it nor "N" is a type here.
+function zones.canSetUse(s, id, use)
+	local z = zones.find(s, id)
+	if not z then return nil, "no_zone" end
+	if z.kind ~= "auto" or type(use) ~= "string" or not USE_KEY[use] then return nil, "bad_use" end
+	local n, same = 0, true
+	for _, p in ipairs(type(z.parcels) == "table" and z.parcels or {}) do
+		if type(p) == "table" then
+			n = n + 1
+			if p.use ~= use then same = false end
+		end
+	end
+	if n == 0 then return nil, "no_zone" end
+	return z, same and "same" or nil
+end
+
+-- Gives every parcel of z the type use (an old zone has four, and the
+-- window shows one type for them). The reasons the buildings gave for the
+-- old type go; useSet keeps that it was changed by hand. rev stays: it
+-- counts the points, and an edit already on its way must not be refused.
+function zones.setUse(s, z, use)
+	for _, p in ipairs(z.parcels) do
+		if type(p) == "table" then p.use, p.rule, p.tie = use, nil, nil end
+	end
+	z.useSet = true
+	s.last = { ok = true, id = z.id, use = use, t = s.t }
+	zones.bump(s)
+	return s.last
+end
+
 -- Removes a zone. An N zone's streets are looked at again, so the blocker
 -- comes off where no other N zone wants it. Removed buildings stay removed.
 function zones.remove(s, id)
@@ -774,6 +806,7 @@ function zones.summary(s)
 			row.node, row.radius, row.center, row.town = z.node, z.radius, z.center, z.town
 			row.group, row.angle = z.group, z.angle
 			row.src = z.src -- a moved zone only (the window names its source)
+			row.useSet = z.useSet -- the type was changed by hand in the zone's window
 			row.uses = {}
 			for i, p in ipairs(z.parcels or {}) do row.uses[i] = p.use or "-" end
 		else

@@ -869,7 +869,7 @@ test("script: subscribes, adds, rebuilds and logs a dump; no guiUpdate (the wind
 	eq(gs.guiUpdateScript, nil); eq(fns.guiUpdate, nil)
 	local state = newState()
 	fns.update(nil, state, 0)
-	eq(#state.subs, 10); truthy(state.v)
+	eq(#state.subs, 11); truthy(state.v)
 	-- one town building in each quadrant: R, C, I, R by capacity
 	addBuilding(500, 100, 100, 0, 40, 1000)
 	addBuilding(510, -100, 100, 1, 30, 1000)
@@ -1448,6 +1448,11 @@ local function fakeReact()
 		enqueueJoin = function(f) f() end,
 		onEvent = function(name, f) R.events[name] = f end,
 		fireEvent = function(_, name, v) R.fired[#R.fired + 1] = { name, v } end,
+		-- of the part being made, so only in a recipe (react.lua's own check)
+		setMouseTransparent = function(v)
+			if R.rendering == 0 then error("setMouseTransparent outside a recipe's function", 2) end
+			R.transparent = v
+		end,
 	}
 	-- a ToggleButton as vanilla's (builtin.lua 748-767 [ソース, 40464]):
 	-- it shows `value or` its own state (0 is true in Lua, so a value given
@@ -1670,6 +1675,7 @@ local function layerSetup()
 	env._ = function(k)
 		if k == "EZ_SIZE" then return "{r} m" end
 		if k == "EZ_ZONE_TITLE" then return "Zone {id}" end
+		if G.words and G.words[k] then return G.words[k] end
 		return k
 	end
 	-- the game's push clears the stack first, which pops the layer tool:
@@ -1740,10 +1746,284 @@ end
 local function layerTeardown()
 	api.gui.camera, api.gui.mouse, api.gui.game, api.engine.system.gameScriptSystem = nil, nil, nil, nil
 	api.gui.byId, api.gui.contextHelper, api.type.Clock = nil, nil, nil
+	api.gui.inputAction = nil
+	if api.util then api.util.getKeyName = nil end
 	api.engine.util.town, api.engine.util.getEntityName = nil, nil
 	map[900] = nil
 	CT.TERRAIN, api.engine.terrain = nil, nil
 end
+
+-- the window open with its keys: G.down = { ctrl =, shift = } as the game
+-- would read them, G.reads counts the readings. ask runs an op and draws
+-- the window again; tip is the note among the action's parts, its recipe run
+local function keyScene()
+	local G = layerSetup()
+	G.down, G.reads, G.keyNames = {}, 0, {}
+	G.words = { EZ_TIP_ROTATE = "{key}: rot", EZ_TIP_SWAP = "{key}: swp", EZ_HINT_SIZE = "size {rotate} {swap}" }
+	api.gui.inputAction = { modifierOnlyActionIsActive = function(id)
+		G.reads = G.reads + 1
+		if G.keyErr then error("no such reading") end
+		if id == "IA_SECONDARY_MODE" then return G.down.ctrl == true end
+		if id == "IA_PRECISION_MODE" then return G.down.shift == true end
+		error("another key: " .. tostring(id))
+	end }
+	api.util = api.util or {}
+	api.util.getKeyName = function(id) return G.keyNames[id] end
+	G.tree.children[1].onValueChange(1)
+	G.render()
+	for _, f in ipairs(G.R.mounts) do f() end
+	function G.op(op, args)
+		local rep = G.ask(op, args)
+		eq(rep.error, nil, op)
+		G.panel = G.render()
+		return rep
+	end
+	-- steps with the keys as given, then the window drawn again
+	function G.keys(ctrl, shift, n)
+		G.down = { ctrl = ctrl, shift = shift }
+		G.step(n or 1)
+		G.panel = G.render()
+	end
+	function G.size(r)
+		G.op("pick", { x = 0, y = 0 }); G.op("size", { x = r or 150, y = 0 })
+	end
+	function G.tip()
+		local found
+		for _, k in ipairs(G.action().children) do
+			if k.kind == "ActionTooltip" then eq(found, nil, "one note"); found = k end
+		end
+		if not found then return nil end
+		G.R.transparent = nil
+		local box = found.recipe(found.param)
+		eq(G.R.transparent, true, "the mouse goes through")
+		eq(box.children[1].meta.mouseTransparent, true)
+		eq(box.children[1].meta.class, "font-scale-tooltip, default-tooltip-configuration")
+		return box.children[1].text, found.recipe
+	end
+	-- the preview zones on the map, one string
+	function G.map()
+		local out = {}
+		for k, z in pairs(zonesSet) do
+			if k:sub(1, #PV) == PV and k:sub(#PV + 1, #PV + 1) == "z" then
+				out[#out + 1] = k .. require("hummer_easy_zoning::/easy_zoning/game.lua").encode({ z.pts, z.color })
+			end
+		end
+		table.sort(out)
+		return table.concat(out, "|")
+	end
+	return G
+end
+
+test("layer keys: Ctrl turns and Shift swaps what the map shows, once per press; what is sent is what was shown", function()
+	local G = keyScene()
+	G.size()
+	G.keys(false, false)
+	local first = G.map(); truthy(#first > 0)
+	G.keys(true, false)
+	local turned = G.map(); truthy(turned ~= first, "drawn again on the step")
+	G.keys(true, false, 30)
+	eq(G.map(), turned, "held: once")
+	G.keys(false, false); G.keys(false, true)
+	local swapped = G.map(); truthy(swapped ~= turned and swapped ~= first)
+	G.keys(false, false); G.keys(false, true)
+	eq(G.map(), turned, "swapped back")
+	G.keys(false, false)
+	for _ = 1, 3 do G.keys(true, false); G.keys(false, false) end
+	eq(G.map(), first, "four turns come back")
+	G.keys(true, false); G.keys(false, false)
+	local option = G.peek().option; truthy(option)
+	G.op("confirm")
+	local ev = sentCmds[#sentCmds]
+	eq(ev.event, "hummer_easy_zoning.add"); eq(ev.param.option, option)
+	-- the next one starts from the buildings' way again
+	G.size(); G.keys(false, false)
+	eq(G.map(), first); eq(G.peek().option, nil)
+	layerTeardown()
+end)
+
+test("layer keys: none read outside size; a key held on the way in counts only after it is let go; cancel forgets", function()
+	local G = keyScene()
+	G.keys(true, true, 12); eq(G.reads, 0, "idle")
+	G.op("pick", { x = 0, y = 0 }); G.keys(true, true, 12); eq(G.reads, 0, "pick")
+	G.op("size", { x = 150, y = 0 })
+	local first = G.map()
+	G.keys(true, true, 5); truthy(G.reads > 0); eq(G.map(), first, "held on the way in")
+	G.keys(false, true); G.keys(true, true); truthy(G.map() ~= first, "let go and pressed")
+	G.op("cancel")
+	local n = G.reads
+	G.keys(false, false, 12); eq(G.reads, n, "read after cancel")
+	G.size(); G.keys(false, false)
+	eq(G.map(), first); eq(G.peek().option, nil)
+	G.op("confirm")
+	eq(sentCmds[#sentCmds].param.option, nil, "no key: nothing named")
+	n = G.reads
+	G.keys(true, true, 12); eq(G.reads, n, "read after the confirm")
+	layerTeardown()
+end)
+
+test("layer keys: a key's change draws the window again by itself, without the mouse; a step without one does not", function()
+	local G = keyScene()
+	-- the panel's rev kept over the renders, its sets counted
+	local sets = 0
+	G.R.sticky = {}
+	G.render()
+	-- the window's class is kept beside it, a text
+	local rev
+	for _, st in pairs(G.R.sticky) do
+		if type(st:old()) == "number" then eq(rev, nil, "one number"); rev = st end
+	end
+	local set = rev.set
+	rev.set = function(self, v) sets = sets + 1; return set(self, v) end
+	G.size(); G.keys(false, false)
+	for _, key in ipairs({ "ctrl", "shift" }) do
+		sets = 0
+		G.down = {}; G.step(5); eq(sets, 0, key .. ": nothing changed")
+		G.down = { [key] = true }; G.step(1); eq(sets, 1, key .. " pressed")
+		G.step(5); eq(sets, 1, key .. " held")
+	end
+	layerTeardown()
+end)
+
+test("layer keys: outside size a step queues no reading of the keys", function()
+	local G = keyScene()
+	local react = G.ug("::/gui/main/react.lua")
+	local join, queued = react.enqueueJoin, 0
+	local ok, err = pcall(function()
+		react.enqueueJoin = function(f, key)
+			if key == "HummerEasyZoning:keys" then queued = queued + 1 end
+			return join(f, key)
+		end
+		local function steps(what, want)
+			queued = 0; G.keys(true, false, 12); eq(queued, want, what)
+		end
+		steps("idle", 0)
+		G.op("pick", { x = 0, y = 0 }); steps("pick", 0)
+		G.op("size", { x = 150, y = 0 }); steps("size", 12)
+		G.op("cancel"); steps("cancel", 0)
+		G.size(); G.op("confirm"); steps("confirm", 0)
+	end)
+	react.enqueueJoin = join
+	layerTeardown()
+	if not ok then error(err, 0) end
+end)
+
+test("layer keys: the note stands beside the mouse only in size, and is gone after confirm, cancel and close", function()
+	local G = keyScene()
+	eq(G.tip(), nil); G.op("pick", { x = 0, y = 0 }); eq(G.tip(), nil, "pick")
+	local plainKey = G.actionKey
+	G.op("size", { x = 150, y = 0 })
+	eq(G.tip(), nil, "not before the keys were read once")
+	G.keys(false, false)
+	local text, recipe = G.tip()
+	eq(text, "Ctrl: rot\nShift: swp"); truthy(G.actionKey ~= plainKey, "the action is made again")
+	truthy(hasText(G.panel, "^size Ctrl Shift$"), "the hint names them")
+	eq(G.R.recipes[recipe].how, "recipe")
+	local t = G.peek().keyTip
+	eq(t.shown, true); eq(t.text, text); eq(t.readable, true)
+	-- made again: the same recipe, so the note keeps its place
+	G.keys(true, false); eq(select(2, G.tip()), recipe)
+	G.op("confirm"); eq(G.tip(), nil, "confirm"); eq(G.actionKey, plainKey); eq(G.peek().keyTip.shown, false)
+	G.size(); G.keys(false, false); truthy(G.tip())
+	G.op("cancel"); eq(G.tip(), nil, "cancel")
+	G.size(); G.keys(false, false); truthy(G.tip())
+	for _, f in ipairs(G.R.unmounts) do f() end
+	eq(G.peek().keyTip.shown, false, "close")
+	layerTeardown()
+end)
+
+test("layer keys: the note shows over homes that do not merge and Ctrl leads out; none where a use is missing", function()
+	local G = keyScene()
+	local split = require("hummer_easy_zoning::/easy_zoning/split.lua")
+	local real = split.mergeParcels
+	local ok, err = pcall(function()
+		split.mergeParcels = function() return nil, "gap" end
+		G.size(); G.keys(false, false)
+		eq(G.peek().why, "merge_failed"); truthy(G.tip(), "the way out is shown")
+		-- the first way tried after it merges
+		split.mergeParcels = real
+		G.keys(true, false)
+		eq(G.peek().why, nil); truthy(#G.map() > 0); truthy(G.tip())
+		G.op("cancel"); G.op("cancel")
+		-- no building at all there
+		G.op("pick", { x = 3000, y = 3000 }); G.op("size", { x = 3100, y = 3000 })
+		G.keys(false, false)
+		eq(G.peek().mode, "size"); eq(G.peek().why, "empty"); eq(G.tip(), nil)
+		G.keys(true, true); eq(G.peek().option, nil); eq(G.tip(), nil)
+	end)
+	split.mergeParcels = real
+	layerTeardown()
+	if not ok then error(err, 0) end
+end)
+
+test("layer keys: a game without the reading, or one that errors or answers no boolean, has no note and no error; one line is logged", function()
+	for _, how in ipairs({ "no table", "no function", "raises", "a number" }) do
+		local G = keyScene()
+		if how == "no table" then api.gui.inputAction = nil
+		elseif how == "no function" then api.gui.inputAction = {}
+		elseif how == "raises" then G.keyErr = true
+		else api.gui.inputAction = { modifierOnlyActionIsActive = function() return 1 end } end
+		G.size()
+		local first = G.map(); truthy(#first > 0)
+		G.keys(true, true); G.keys(false, false); G.keys(true, true, 20)
+		eq(G.map(), first, how); eq(G.tip(), nil, how); eq(G.peek().keyTip.readable, false, how)
+		eq(G.peek().option, nil, how)
+		truthy(#G.printed <= 1, how .. ": " .. #G.printed .. " lines")
+		G.op("confirm"); eq(sentCmds[#sentCmds].event, "hummer_easy_zoning.add"); eq(sentCmds[#sentCmds].param.option, nil)
+		layerTeardown()
+	end
+end)
+
+test("layer keys: one key that cannot be read turns the other off too: no change, no note", function()
+	for _, bad in ipairs({ "IA_SECONDARY_MODE", "IA_PRECISION_MODE" }) do
+		local G = keyScene()
+		local read = api.gui.inputAction.modifierOnlyActionIsActive
+		api.gui.inputAction.modifierOnlyActionIsActive = function(id)
+			if id == bad then return nil end
+			return read(id)
+		end
+		G.size(); G.keys(false, false)
+		local first = G.map(); truthy(#first > 0)
+		for _ = 1, 2 do
+			G.keys(true, true); eq(G.map(), first, bad); G.keys(false, false)
+		end
+		eq(G.map(), first, bad); eq(G.tip(), nil, bad)
+		eq(G.peek().keyTip.readable, false, bad); eq(G.peek().option, nil, bad)
+		layerTeardown()
+	end
+end)
+
+test("layer keys: the names are the player's own, read once a size; one that is no short line gives Ctrl and Shift", function()
+	local G = keyScene()
+	G.keyNames = { IA_SECONDARY_MODE = "Alt", IA_PRECISION_MODE = "Q" }
+	G.size(); G.keys(false, false)
+	eq(G.tip(), "Alt: rot\nQ: swp"); truthy(hasText(G.panel, "^size Alt Q$"))
+	local key = G.actionKey
+	for _, bad in ipairs({ "", "  ", "a\nb", ("x"):rep(25), 7, {} }) do
+		G.keyNames = { IA_SECONDARY_MODE = bad, IA_PRECISION_MODE = bad }
+		G.op("cancel"); G.size(); G.keys(false, false)
+		eq(G.tip(), "Ctrl: rot\nShift: swp", tostring(bad)); truthy(G.actionKey ~= key)
+	end
+	api.util.getKeyName = nil
+	G.op("cancel"); G.size(); G.keys(false, false)
+	eq(G.tip(), "Ctrl: rot\nShift: swp")
+	eq(#G.printed, 0, G.printed[1])
+	layerTeardown()
+end)
+
+test("layer keys: the probe's rotate and swap do what the keys do, refused outside size", function()
+	local G = keyScene()
+	for _, op in ipairs({ "rotate", "swap" }) do
+		local rep = G.ask(op); eq(rep.ok, false, op .. " refused while idle")
+	end
+	G.size(); G.keys(false, false)
+	G.keys(true, false); local turned = G.map(); G.keys(false, false)
+	G.keys(false, true); local both = G.map(); G.keys(false, false)
+	G.op("cancel"); G.size(); G.keys(false, false)
+	G.op("rotate"); eq(G.map(), turned)
+	G.op("swap"); eq(G.map(), both)
+	eq(G.peek().preview.chosen, true)
+	layerTeardown()
+end)
 
 test("layer: the button opens the window; the junction tool, N, rows, a zone selected on the map", function()
 	local G = layerSetup()
@@ -3664,8 +3944,8 @@ test("layer: the zone window's Remove sends remove and closes it", function()
 	truthy(r.ok, r.error); eq(r.result.event, "hummer_easy_zoning.remove"); eq(r.result.param.id, 7)
 	eq(r.result.ui.zoneWindow.open, false); eq(G.zw(), nil)
 	-- with no zone window the zone window's commands are refused
-	for _, op in ipairs({ "zoneClose", "zoneBack", "zoneDelete" }) do
-		r = G.ask(op)
+	for _, op in ipairs({ "zoneClose", "zoneBack", "zoneDelete", "zoneUse" }) do
+		r = G.ask(op, op == "zoneUse" and { use = "R" } or nil)
 		eq(r.ok, false, op); eq(r.error, "no zone window", op)
 	end
 	r = G.ask("zoneStaleClose", { serial = 1 })
@@ -3990,6 +4270,102 @@ test("layer: snap is grey with its reason while picking and sizing, and a press 
 	layerTeardown()
 end)
 
+-- the zone window's type buttons: the one pressed in the tree
+local function useShown(tree)
+	local g = buttonOf(tree, "EZ_USE_R").group
+	return ({ "R", "C", "I" })[g.selected]
+end
+
+test("layer: a type button of the zone window sends setUse; the answer changes the window and the map, both stay", function()
+	local G = zoneScene()
+	local R = G.R
+	G.click(-275, -275)
+	local w = G.zwRender()
+	eq(useShown(w), "C")
+	local n, serial = #sentCmds, G.peek().zoneWindow.serial
+	-- the type it has: nothing to send
+	buttonOf(w, "EZ_USE_C").onClick(); eq(#sentCmds, n)
+	buttonOf(w, "EZ_USE_I").onClick()
+	eq(#sentCmds, n + 1); eq(sentCmds[n + 1].event, "hummer_easy_zoning.setUse")
+	eq(sentCmds[n + 1].param.id, 5); eq(sentCmds[n + 1].param.use, "I")
+	-- before the answer: the type it still has, the window and the selection
+	eq(useShown(G.zwRender()), "C")
+	local v = G.agree("asked"); eq(v.selected, 5); eq(v.mode, "edit"); eq(v.zoneWindow.type, "EZ_USE_C")
+	local function color()
+		local c = zonesSet["hummer_easy_zoning_5_1"].color
+		return table.concat({ c[1], c[2], c[3], c[4] }, ",")
+	end
+	local before = color()
+	-- the answer
+	local zones = {}
+	for i, z in ipairs(G.gs.zones) do zones[i] = z end
+	zones[1] = { id = 5, kind = "auto", node = 1000, radius = 300, town = 7,
+		parcels = { { use = "I", poly = G.gs.zones[1].parcels[1].poly } } }
+	G.gs = { revision = 2, last = { seq = sentCmds[n + 1].param.seq }, zones = zones }
+	R.timers[#R.timers]()
+	eq(useShown(G.zwRender()), "I")
+	v = G.agree("answered")
+	eq(v.selected, 5); eq(v.mode, "edit"); eq(v.zoneWindow.open, true); eq(v.zoneWindow.type, "EZ_USE_I")
+	truthy(v.zoneWindow.serial > serial); eq(R.wapi.live[ZONE_WINDOW], 1, "one window")
+	truthy(color() ~= before, "the map's color")
+	layerTeardown()
+end)
+
+test("layer: a type button pressed right after another zone was selected changes the zone shown, and a no-building zone has none", function()
+	local G = zoneScene()
+	G.click(-275, -275)
+	local old = G.zwRender()
+	G.click(350, 350)
+	local n = #sentCmds
+	-- the game may keep the first window's buttons
+	buttonOf(old, "EZ_USE_R").onClick()
+	eq(#sentCmds, n + 1); eq(sentCmds[n + 1].param.id, 7); eq(sentCmds[n + 1].param.use, "R")
+	-- to the no-building zone: the type is named, no button, and an old
+	-- button does nothing
+	G.click(50, 30)
+	local w = G.zwRender()
+	eq(#partsOf(w.content, "ToggleButtonGroup"), 0); truthy(hasText(w, "^EZ_USE_N$"))
+	n = #sentCmds
+	buttonOf(old, "EZ_USE_R").onClick(); eq(#sentCmds, n)
+	local v = G.agree("N"); eq(v.selected, 6); eq(v.zoneWindow.canSetUse, false)
+	local r = G.ask("zoneUse", { use = "R" })
+	eq(r.ok, false); eq(r.error, "this zone's type cannot be changed"); eq(#sentCmds, n)
+	-- and after it closed
+	G.ask("zoneClose")
+	buttonOf(old, "EZ_USE_R").onClick(); eq(#sentCmds, n)
+	layerTeardown()
+end)
+
+test("layer: after a refusal, and with another change sent before the answer, the type buttons show the type the zone has", function()
+	local G = zoneScene()
+	local R = G.R
+	G.click(-275, -275)
+	-- the probe's zoneUse is the same button
+	local r = G.ask("zoneUse", { use = "R" })
+	truthy(r.ok, r.error); eq(r.result.event, "hummer_easy_zoning.setUse"); eq(r.result.param.id, 5)
+	eq(r.result.param.use, "R"); eq(r.result.sent, true); eq(r.result.ui.zoneWindow.canSetUse, true)
+	local seq = r.result.param.seq
+	-- refused: the zones as they were
+	G.gs = { revision = 1, last = { seq = seq, error = "bad_use" }, zones = G.gs.zones }
+	R.timers[#R.timers]()
+	eq(useShown(G.zwRender()), "C"); eq(G.agree("refused").selected, 5)
+	-- a change, then another before its answer: the second is sent, also
+	-- when it names the type read last, and the zones read decide
+	local n = #sentCmds
+	buttonOf(G.zwRender(), "EZ_USE_I").onClick()
+	buttonOf(G.zwRender(), "EZ_USE_C").onClick()
+	eq(#sentCmds, n + 2); eq(sentCmds[n + 2].param.use, "C")
+	eq(useShown(G.zwRender()), "C")
+	-- only the first is through
+	local zones = { { id = 5, kind = "auto", node = 1000, radius = 300, town = 7,
+		parcels = { { use = "I", poly = G.gs.zones[1].parcels[1].poly } } }, G.gs.zones[2], G.gs.zones[3] }
+	G.gs = { revision = 2, last = { seq = sentCmds[n + 1].param.seq }, zones = zones }
+	R.timers[#R.timers]()
+	eq(useShown(G.zwRender()), "I", "the type it has now")
+	eq(G.agree("two").selected, 5)
+	layerTeardown()
+end)
+
 test("layer: the zone window has its type's picture and Town Zoning's secondary delete with a red trash bin, bottom right", function()
 	local G = zoneScene()
 	G.click(50, 30)
@@ -4013,12 +4389,19 @@ test("layer: the zone window has its type's picture and Town Zoning's secondary 
 	truthy(G.click(-275, -275))
 	w = G.zwRender()
 	box = paddedBox(w.content)
-	eq(box.children[1].children[1].path,
-		"::/gui/construction/menu/menu_categories/category_town_buildings_com.tga")
-	eq(box.children[1].children[2].text, "EZ_USE_C")
-	-- every type the controller names has a picture
+	local uses = box.children[1]
+	eq(uses.kind, "ToggleButtonGroup", "its type is one of three buttons")
+	eq(uses.meta.class, "hummer-easy-zoning-uses", "as the Easy Zoning window's type buttons")
+	eq(#uses.buttons, 3); eq(uses.selected, 2); eq(uses.deselectAllowed, false)
+	for i, u in ipairs({ "r", "c", "i" }) do
+		local b = uses.buttons[i].content
+		eq(b.children[1].meta.class, "hummer-easy-zoning-swatch, hummer-easy-zoning-swatch-" .. u)
+		eq(b.children[2].text, "EZ_USE_" .. u:upper())
+	end
+	eq(#partsOf(w.content, "ImageView"), 1, "the trash bin is the only picture")
+	-- a picture only where the type is a line of text: the others are buttons
 	local zw = require("hummer_easy_zoning::/gui/easy_zoning/zone_window.lua")
-	for _, k in pairs(require(CTL).USE) do truthy(zw.TYPE_ICON[k], k) end
+	for _, k in pairs(require(CTL).USE) do eq(zw.TYPE_ICON[k] ~= nil, k == "EZ_USE_N", k) end
 	layerTeardown()
 end)
 
@@ -4706,6 +5089,55 @@ test("probe ext: ui.* through the mailbox: report, refusal, nobody there", funct
 	for _ = 1, 40 do if not ctx.done then ctx.tick() end end
 	eq(ctx.res, nil); truthy(ctx.why:find("no answer from the window"))
 	for _, q in ipairs(store[REQ]) do truthy(q.seq ~= req3.seq, "taken back") end
+end)
+
+test("probe ext: e2e.add sends option as given; e2e.setUse sends id and use, a wrong use too; ui.rotate, ui.swap and ui.zoneUse are there", function()
+	local ext, _, setState = loadExt()
+	local C = ext.commands
+	setState(require("hummer_easy_zoning::/easy_zoning/zones.lua").newState())
+	local function sent(cmd, args)
+		local ctx = fakeCtx()
+		C[cmd].run(args, ctx)
+		return ctx.sent[1]
+	end
+	eq(sent("e2e.add", { free = { 1, 2 }, option = 5 }).param.option, 5)
+	eq(sent("e2e.add", { free = { 1, 2 }, option = "x" }).param.option, "x", "for the game script to leave out")
+	eq(sent("e2e.add", { free = { 1, 2 } }).param.option, nil)
+	for _, use in ipairs({ "C", "N", "?" }) do
+		local ev = sent("e2e.setUse", { id = 3, use = use })
+		eq(ev.event, "hummer_easy_zoning.setUse"); eq(ev.param.id, 3); eq(ev.param.use, use)
+	end
+	eq(sent("e2e.setUse", { use = "C" }), nil, "no id: nothing sent")
+	for _, k in ipairs({ "e2e.setUse", "ui.rotate", "ui.swap", "ui.zoneUse" }) do eq(C[k].tag, "changes", k) end
+end)
+
+test("F8 probe ext: e2e.add sends free and its angle as given; the town is the one at free, never p's or the node's", function()
+	local ext, _, setState = loadExt()
+	local add = ext.commands["e2e.add"]
+	local E = ext._test.env
+	setState(require("hummer_easy_zoning::/easy_zoning/zones.lua").newState())
+	local asked = {}
+	E.townAt = function(x, y) asked[#asked + 1] = { x, y }; return x == 10 and 7 or 8 end
+	E.nodeXY = function() return { 50, 60 } end
+	local function sent(args)
+		local ctx = fakeCtx()
+		add.run(args, ctx)
+		truthy(ctx.sent[1], "sent"); eq(ctx.sent[1].event, "hummer_easy_zoning.add")
+		return ctx.sent[1].param
+	end
+	local q = sent({ free = { 10, 20 }, angle = 0.5, radius = 400 })
+	eq(q.free[1], 10); eq(q.free[2], 20); eq(q.angle, 0.5); eq(q.radius, 400); eq(q.town, 7)
+	eq(#asked, 1); eq(asked[1][2], 20)
+	q = sent({ free = { 10, 20 }, p = { 30, 30 }, node = 1000 })
+	eq(q.town, 7); eq(#asked, 2, "free alone is asked")
+	-- a broken free goes out as it is, for the game script to refuse
+	for _, bad in ipairs({ "x", 3, false, {}, { 1 }, { 0 / 0, 1 } }) do
+		q = sent({ free = bad, p = { 30, 30 } })
+		eq(q.free, bad); eq(q.town, nil)
+	end
+	eq(#asked, 2, "no place, no town asked")
+	local ctx = fakeCtx()
+	add.run({ angle = 0.5 }, ctx); eq(#ctx.sent, 0, "neither node, p nor free")
 end)
 
 test("probe ext: e2e.add reads the town at p, else at the node; addN carries clear; waiting in state and stats", function()
@@ -6086,6 +6518,45 @@ test("edge: ui.mouse runs the mouse's own way, ui.aim reads the edge, its mark a
 	G.ask("mouse", { type = "Pressed", x = x, y = y })
 	eq(G.ask("mouse", { type = "DoubleClicked", x = x, y = y }).result.consumed, true)
 	eq(G.peek().selected, 6); eq(G.peek().aim.lost, nil)
+	layerTeardown()
+end)
+
+test("layer: off the junctions, from one taken town to the next along either axis: the text is drawn again", function()
+	-- a taken town has no preview, so only the centre tells the two places
+	-- apart, and the reason names the town
+	local G = layerSetup()
+	local R = G.R
+	api.engine.util.town.getClosestTown = function(v) return (v.x > 450 or v.y > 450) and 8 or 7 end
+	api.engine.util.getEntityName = function(e) return e == 7 and "Oakham" or e == 8 and "Ashby" or nil end
+	G.gs = { revision = 1, zones = { { id = 5, kind = "auto", town = 7, parcels = {} }, { id = 6, kind = "auto", town = 8, parcels = {} } } }
+	R.sticky = {}
+	local panel = G.render()
+	for _, f in ipairs(R.mounts) do f() end
+	R.timers[#R.timers]()
+	buttonOf(panel, "EZ_ADD_AUTO").onClick()
+	G.render()
+	local sel = G.action().children[1]
+	-- the count S.bump moves on: the render's one state that is a number
+	local rev
+	for _, st in ipairs(R.sticky) do
+		if type(st.v) == "number" then eq(rev, nil, "one count"); rev = st end
+	end
+	local function drawn() return rev.v end
+	local function moved(x, y)
+		local n = drawn()
+		sel.onProcessMouseEvent({ type = api.gui.mouse.Event.Type.Moved, button = 0, x = x, y = y })
+		return drawn() - n
+	end
+	local function town()
+		local ui = G.ask("view").result.ui
+		eq(ui.why, "town_has_zone")
+		return ui.whyTown
+	end
+	eq(moved(400, 400), 1, "the first place"); eq(town(), 7)
+	eq(moved(400, 400), 0, "the same place: nothing drawn")
+	eq(moved(500, 400), 1, "along x"); eq(town(), 8)
+	eq(moved(400, 400), 1, "back"); eq(town(), 7)
+	eq(moved(400, 500), 1, "along y"); eq(town(), 8)
 	layerTeardown()
 end)
 

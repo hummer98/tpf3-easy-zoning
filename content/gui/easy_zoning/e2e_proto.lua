@@ -26,9 +26,10 @@ proto.OPS = {
 	mode = true, shape = true, snap = true, clear = true,
 	click = true, press = true, move = true, release = true, drag = true,
 	double = true, right = true, remove = true,
-	-- the junction tool without the mouse: pick makes
+	-- the auto zones without the mouse: pick makes
 	-- the preview at p, size sets R from p, confirm is size's click
 	pick = true, size = true, confirm = true, cancel = true,
+	rotate = true, swap = true,
 	select = true, deselect = true,
 	-- read and layer commands of the probe's own (preview, layer.open),
 	-- run in the window's state; both work with the window closed
@@ -40,6 +41,8 @@ proto.OPS = {
 	-- window too), Remove, and a ✕ of a window opened before it, late;
 	-- taken only while the zone window is open
 	zoneClose = true, zoneBack = true, zoneDelete = true, zoneStaleClose = true,
+	-- its type buttons: use is R, C or I
+	zoneUse = true,
 	-- a mouse event by its pixel, measured on the screen as the player's own is
 	mouse = true,
 }
@@ -111,6 +114,9 @@ function proto.check(op, args)
 		local serial = tonumber(args.serial)
 		if serial == nil then return nil, "zoneStaleClose needs serial" end
 		a.serial = serial
+	elseif op == "zoneUse" then
+		if args.use ~= "R" and args.use ~= "C" and args.use ~= "I" then return nil, "zoneUse needs use: R, C or I" end
+		a.use = args.use
 	elseif op == "mouse" then
 		if not MOUSE[args.type] then return nil, "mouse needs type: Moved, Pressed, Released, Clicked or DoubleClicked" end
 		local at = point({ args.x, args.y })
@@ -133,6 +139,7 @@ function proto.check(op, args)
 			a.angle = args.angle
 		end
 	elseif op ~= "open" and op ~= "close" and op ~= "view" and op ~= "confirm" and op ~= "cancel"
+		and op ~= "rotate" and op ~= "swap"
 		and op ~= "deselect" and op ~= "zoneClose" and op ~= "zoneDelete" then
 		-- p as [x, y], or x and y (ui.pick {x, y})
 		a.p = point(args.p) or point({ args.x, args.y })

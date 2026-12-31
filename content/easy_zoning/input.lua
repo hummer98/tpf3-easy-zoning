@@ -860,4 +860,50 @@ function input.snap(p, net, reach)
 	return { x, y }, "none"
 end
 
+local QUARTER = math.pi / 2
+local TURN_EPS = 1e-9  -- this near a quarter turn is 0 (an axis read as 89.999...)
+local SAME_M = 1e-6    -- two distances this near are the same
+
+-- The turn of a cross at p that is no junction (radians, 0 up to a quarter
+-- turn): along the nearest street within reach, 0 without one. A bent
+-- street counts by the piece nearest p. A cross is the same turned by a
+-- quarter, so which way a street was drawn does not matter. Outside a bend
+-- the corner is the nearest of both its pieces, over a wide area: the lower
+-- edge id takes it, then the smaller turn, so neither pairs' order nor the
+-- direction of an edge decides.
+function input.crossAngle(p, net, reach)
+	local x, y = point(p)
+	reach = geom.finite(reach) and reach or input.SNAP_M
+	if not x or type(net) ~= "table" then return 0 end
+	local near, minD = {}, nil
+	for _, n in pairs(net) do
+		if type(n) == "table" and type(n.edges) == "table" then
+			for _, e in ipairs(n.edges) do
+				local pts = type(e) == "table" and type(e.pts) == "table" and e.pts or {}
+				for k = 1, #pts - 1 do
+					local ax, ay = point(pts[k])
+					local bx, by = point(pts[k + 1])
+					if ax and bx and (ax ~= bx or ay ~= by) then
+						local _, _, d = onSegment(x, y, { ax, ay }, { bx, by })
+						if d <= reach then
+							local turn = geom.angle(bx - ax, by - ay) % QUARTER
+							if QUARTER - turn <= TURN_EPS then turn = 0 end
+							near[#near + 1] = { d = d, id = e.id, turn = turn }
+							if not minD or d < minD then minD = d end
+						end
+					end
+				end
+			end
+		end
+	end
+	local best
+	for _, s in ipairs(near) do
+		if s.d <= minD + SAME_M and (not best or split.idLess(s.id, best.id)
+			or (not split.idLess(best.id, s.id) and s.turn < best.turn)) then
+			best = s
+		end
+	end
+	return best and best.turn or 0
+end
+
 return input

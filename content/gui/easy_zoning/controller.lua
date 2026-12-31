@@ -1,11 +1,12 @@
 -- The window's tool state, without game API:
 -- what a click, a drag, a double-click or a right-click means in each mode,
--- the preview of a junction's three zones, the checks made before anything
+-- the preview of the three auto zones, the checks made before anything
 -- is sent, and the events to send. The layer script turns the mouse into
 -- world points and sends the events; the e2e bridge drives the same
 -- functions, so the GUI path of e2e is the path the player's clicks take.
 --
--- Modes: "idle", "pick" (looking for the junction under the mouse), "size"
+-- Modes: "idle", "pick" (the centre under the mouse: a junction near it,
+-- else the place itself), "size"
 -- (the centre is set, the mouse sets the size), "draw" (a zone of one use
 -- drawn by hand: c.use R/C/I/N, c.shape "rect" or "poly", the points so far
 -- in c.draft), "edit" (the points of one zone,
@@ -18,6 +19,7 @@ local zones = require "hummer_easy_zoning::/easy_zoning/zones.lua"
 local game = require "hummer_easy_zoning::/easy_zoning/game.lua"
 local geom = require "hummer_easy_zoning::/easy_zoning/geom.lua"
 local make = require "hummer_easy_zoning::/easy_zoning/make.lua"
+local assign = require "hummer_easy_zoning::/easy_zoning/assign.lua"
 local world = require "hummer_easy_zoning::/easy_zoning/world.lua"
 
 local controller = {}
@@ -53,8 +55,7 @@ controller.WHY_TOWN_ANON = "EZ_WHY_TOWN_HAS_ZONE_ANON"
 controller.WHY_OTHER = "EZ_WHY_OTHER"
 
 -- the refusals of a pick's build that another size may take away: a click
--- there still sets the centre. Any other (not_junction: two streets or
--- fewer meet there) holds at every size
+-- there still sets the centre. Any other holds at every size
 local SIZABLE = { no_commercial = true, no_industrial = true, empty = true, degenerate = true, merge_failed = true }
 
 -- the hint under the buttons in each mode
@@ -79,9 +80,10 @@ controller.EDGE_PX = 24
 controller.MISS_PX = 48
 -- a preview build slower than this is logged
 controller.SLOW_MS = 50
--- the read on each mouse move: just enough to find a junction in SNAP_M
+-- the read on each mouse move: just enough to find a junction, or the
+-- street to turn with, in SNAP_M
 controller.SMALL_R = input.SNAP_M + 15
--- the read when the snapped junction changes: the circumcircle of a
+-- the read when the centre needs one: the circumcircle of a
 -- square of FIRST_SIZE, so every size up to it reuses the read. A larger
 -- size reads again once, out to the largest square (BIG_R): the circle of
 -- 2000 m is 6.25 times the area of the 800 m one, too much to read for
@@ -150,11 +152,15 @@ function controller.new(read)
 		zones = {},     -- the game script's zones (state.zones)
 		sent = 0,
 		read = type(read) == "table" and read or {},
-		pickAt = nil,   -- the snapped junction and its big read: { node, center, town, taken, net, buildings, readR, edges }
+		pickAt = nil,   -- the snapped junction and its big read: { node, center, town, taken, net, buildings, readR, edges },
+		                -- or a place off the junctions: { free = true, center, angle, town, taken, buildings, readR, read }
+		around = nil,   -- the buildings read off the junctions, kept while the mouse moves: { center, r, buildings }
 		made = nil,     -- make.build's result for pickAt and size
 		preview = nil,  -- what the probe reads
 		rebuilt = 0,    -- previews built
 		madeSize = nil, -- the size made was built for
+		option = nil,   -- size: the way the player turned or swapped to (assign.OPTIONS), nil = the buildings choose
+		held = nil,     -- size: the keys as last read: { rotate, swap }
 		pending = nil,  -- size: the clock (microseconds) of a size change not built yet
 		hover = nil,    -- { kind = point | edge | zone, id, i }
 		cancelAt = nil, -- the step of the last cancel (the right/back fold)
@@ -217,7 +223,7 @@ local function revOf(c)
 end
 
 -- whether the snap toggle can be changed now: not while auto-placing (pick
--- and size), which always takes the junction itself. As with clear below,
+-- and size), which always takes a junction near the mouse. As with clear below,
 -- the toggle stays enabled there for its tooltip, so the guard is here
 function controller.snapAllowed(c)
 	return c.mode ~= "pick" and c.mode ~= "size"
@@ -262,10 +268,12 @@ end
 
 local function clearPick(c)
 	c.pickAt, c.made, c.preview, c.size = nil, nil, nil, input.RADIUS_DEFAULT
-	c.madeSize, c.pending = nil, nil
+	c.madeSize, c.pending, c.around = nil, nil, nil
+	-- every way out of size comes here, so a chosen way is one centre's only
+	c.option, c.held = nil, nil
 end
 
--- a mode button: "pick" ("Add at a junction"), a use R/C/I/N (draw that
+-- a mode button: "pick" (the auto zones), a use R/C/I/N (draw that
 -- use) or "idle"; pressing the active one again goes back to idle. Another
 -- use while drawing keeps the draft in the new color
 function controller.setMode(c, mode)
@@ -373,7 +381,7 @@ function controller.zoneAt(c, p)
 end
 
 ------------------------------------------------------------------------
--- the preview of a junction (pick and size)
+-- the preview of the auto zones (pick and size)
 ------------------------------------------------------------------------
 
 local function usesOf(made)
@@ -385,14 +393,21 @@ local function usesOf(made)
 	return uses
 end
 
--- makes the three zones of the snapped junction at the current size from
+-- makes the three zones around the centre at the current size from
 -- the big read, timed with the clock (microseconds) when there is one
 local function rebuild(c, t0)
 	c.pending = nil
 	local at = c.pickAt
 	if not at or at.taken then return end
-	local ok, made = pcall(make.build, at.net, at.node, c.size, at.buildings)
-	if not ok or type(made) ~= "table" then made = { ok = false, why = "other", node = at.node } end
+	local ok, made
+	if at.free then
+		ok, made = pcall(make.buildAt, at.center, at.angle, c.size, at.buildings, c.option)
+	else
+		ok, made = pcall(make.build, at.net, at.node, c.size, at.buildings, nil, c.option)
+	end
+	-- the angle of a free place is known before the build: the grey square
+	-- turns with it
+	if not ok or type(made) ~= "table" then made = { ok = false, why = "other", node = at.node, angle = at.angle } end
 	c.made, c.madeSize = made, c.size
 	c.rebuilt = c.rebuilt + 1
 	local ms
@@ -401,13 +416,34 @@ local function rebuild(c, t0)
 		if type(t1) == "number" then ms = (t1 - t0) / 1000 end
 	end
 	local polys, uses = {}, usesOf(made)
+	local pick = made.plan and made.plan.pick or nil
 	for k, part in ipairs(made.parts or {}) do polys[k] = #(part.poly or {}) end
-	c.preview = { node = at.node, d = c.preview and c.preview.d or nil, radius = c.size,
+	c.preview = { node = at.node, free = at.free, center = at.center, read = at.read,
+		d = c.preview and c.preview.d or nil, radius = c.size,
 		angle = made.angle, n = #(made.parcels or {}), uses = uses, polys = polys, ms = ms,
 		readR = at.readR, edges = at.edges, buildings = #(at.buildings or {}),
+		option = pick and pick.option, chosen = c.option ~= nil,
 		rebuilt = c.rebuilt, why = (not made.ok) and (made.why or "other") or nil }
 	c.why = c.preview.why
 	if ms and ms > controller.SLOW_MS then call(c, "log", string.format("preview slow %.1f", ms)) end
+end
+
+-- the buildings a free place needs at the current size, into at: those
+-- read before while their circle still holds the square's. The centre
+-- follows the mouse, so a read on every move would be too much. Else read
+-- again here, the first size's circle when it is enough. at.read tells
+-- the probe which it was
+local function coverFree(c, at)
+	local need, had = make.readR(c.size), c.around
+	at.read = not had or geom.dist(at.center, had.center) + need > had.r + 1e-6
+	if at.read then
+		local r = need <= controller.FIRST_R + 1e-6 and controller.FIRST_R or controller.BIG_R
+		local buildings = call(c, "readBuildings", at.center[1], at.center[2], r, (call(c, "gameTime")))
+		had = { center = at.center, r = r, buildings = buildings or {} }
+		-- a read that failed is not kept: the next move asks again
+		c.around = buildings and had or nil
+	end
+	at.buildings, at.readR = had.buildings, had.r
 end
 
 -- the streets and buildings in r around the junction of at, into at;
@@ -420,44 +456,61 @@ local function readAround(c, at, r)
 	at.edges = tonumber(edges)
 end
 
--- pick: the junction within SNAP_M of q from a small read; when it is not
--- the one before, the big read and the build
+-- pick: the junction (three streets or more) within SNAP_M of q from a
+-- small read; when it is not the one before, the big read and the build.
+-- Without one q itself is the centre, not pulled onto a street, and the
+-- cross turns with the nearest street. Only without a net (no reader) is
+-- there no centre; an empty net is a place without streets
 local function pickMove(c, q)
 	local net = call(c, "readNet", q[1], q[2], controller.SMALL_R)
 	local node, d = call(c, "nearestNode", net, q[1], q[2], input.SNAP_M)
-	if node == nil or type(net) ~= "table" or not net[node] then
+	if type(net) ~= "table" then
 		c.pickAt, c.made = nil, nil
 		c.preview = { why = (c.read.readNet and "no_node") or "no_reader", rebuilt = c.rebuilt }
 		c.why, c.whyTown = "no_node", nil
 		return
 	end
-	if c.pickAt and c.pickAt.node == node then
-		if c.preview then c.preview.d = d end
-		return
+	local was = c.pickAt
+	local at
+	if node ~= nil and net[node] and #(net[node].edges or {}) >= 3 then
+		if was and was.node == node then
+			if c.preview then c.preview.d = d end
+			return
+		end
+		at = { node = node, center = { net[node].pos[1], net[node].pos[2] } }
+	else
+		if was and was.free and was.center[1] == q[1] and was.center[2] == q[2] then return end
+		at, d = { free = true, center = { q[1], q[2] }, angle = input.crossAngle(q, net) }, 0
 	end
-	local center = { net[node].pos[1], net[node].pos[2] }
+	local center = at.center
 	local town = townOf(c, center)
 	-- the town check comes before the big read: a taken town shows its
 	-- refusal at once and is never sized
 	if town ~= nil and zones.townTaken({ zones = c.zones }, town) then
-		c.pickAt, c.made = { node = node, center = center, town = town, taken = true }, nil
-		c.preview = { node = node, d = d, why = "town_has_zone", rebuilt = c.rebuilt }
+		at.town, at.taken = town, true
+		c.pickAt, c.made = at, nil
+		c.preview = { node = at.node, free = at.free, center = center, angle = at.angle, d = d,
+			why = "town_has_zone", rebuilt = c.rebuilt }
 		c.why, c.whyTown = "town_has_zone", town
 		return
 	end
 	local t0 = call(c, "clock")
 	if type(t0) ~= "number" then t0 = nil end
-	c.pickAt = { node = node, center = center, town = town }
-	readAround(c, c.pickAt, controller.FIRST_R)
+	at.town = town
+	c.pickAt = at
+	if at.free then coverFree(c, at) else readAround(c, at, controller.FIRST_R) end
 	c.preview = { d = d }
 	c.whyTown = nil
 	rebuild(c, t0)
 end
 
 -- the square of the size needs more than was read: read out to BIG_R
+-- (off the junctions as coverFree says)
 local function cover(c)
 	local at = c.pickAt
-	if at and not at.taken and make.readR(c.size) > (at.readR or 0) + 1e-6 then
+	if at and at.free then
+		if not at.taken then coverFree(c, at) end
+	elseif at and not at.taken and make.readR(c.size) > (at.readR or 0) + 1e-6 then
 		readAround(c, at, controller.BIG_R)
 	end
 end
@@ -518,6 +571,67 @@ function controller.settle(c)
 	return true
 end
 
+-- Whether the preview has a way to turn: size only, with zones made, or
+-- with the one refusal another way may cure (the homes that do not merge).
+-- A missing use is missing whichever way they lie.
+local function turnable(c)
+	local at, m = c.pickAt, c.made
+	return c.mode == "size" and at ~= nil and not at.taken and type(m) == "table"
+		and (m.ok or m.why == "merge_failed") and m.plan ~= nil and m.plan.pick ~= nil
+end
+
+-- the note of the keys beside the mouse: shown exactly where they work
+function controller.tip(c)
+	return type(c) == "table" and turnable(c)
+end
+
+local TURNS = { rotate = assign.rotate, swap = assign.swap }
+
+-- Turns the preview by a quarter ("rotate") or exchanges commercial and
+-- industrial ("swap"), starting from the way on the map; the choice then
+-- holds over other sizes. Ways that do not merge are passed over (four
+-- turns come back, so three are tried after the first); none that works
+-- leaves everything as it was. The streets and buildings read stay.
+-- True when the preview was built (the layer redraws).
+function controller.turn(c, how)
+	local step = TURNS[how]
+	if not step or type(c) ~= "table" or c.mode ~= "size" or not c.pickAt or c.pickAt.taken then return false end
+	-- a waiting size first: the way turned must be the one of this size
+	local built = c.pending ~= nil
+	if built then flush(c) end
+	if not turnable(c) then return built end
+	local before = { made = c.made, preview = c.preview, why = c.why, option = c.option }
+	local from = c.made.plan.pick.option
+	local o = step(from)
+	while o do
+		c.option = o
+		rebuild(c)
+		if c.made.ok then return true end
+		o = step(o)
+		if o == from then break end
+	end
+	c.made, c.preview, c.why, c.option = before.made, before.preview, before.why, before.option
+	return built
+end
+
+-- The two keys as they are now (true = down; anything else, such as a key
+-- that could not be read, is up), read on the layer's steps in size. Only a
+-- change from up to down turns, so a held key turns once; the first reading
+-- after the centre is set is only noted, so a key held on the way in does
+-- not count before it is let go. True when the preview was built.
+function controller.keys(c, rotate, swap)
+	if type(c) ~= "table" or c.mode ~= "size" then return false end
+	local was = c.held
+	local now = { rotate = rotate == true, swap = swap == true }
+	c.held = now
+	if not was then return false end
+	local built = false
+	for _, how in ipairs({ "rotate", "swap" }) do
+		if now[how] and not was[how] and controller.turn(c, how) then built = true end
+	end
+	return built
+end
+
 -- the preview's shapes: { { key, poly, color } } for the layer script.
 -- An ok build shows the three zones in their colours; one that makes
 -- nothing shows the grey square, so the player sees the size refused.
@@ -555,8 +669,10 @@ function controller.previewAt(c, p, r)
 	pickMove(t, q)
 	if r ~= nil and t.pickAt and not t.pickAt.taken then
 		t.size = input.radius(r)
-		local t0 = call(t, "clock")
+		local t0, read = call(t, "clock"), t.pickAt.read
 		cover(t)
+		-- a read of the pick above counts: the probe asked once
+		t.pickAt.read = read or t.pickAt.read
 		rebuild(t, type(t0) == "number" and t0 or nil)
 	end
 	local out = t.preview or {}
@@ -878,8 +994,8 @@ function controller.click(c, p, reach, edgeReach, hit, edge)
 	if c.mode == "pick" then
 		pickMove(c, q)
 		local at, m = c.pickAt, c.made
-		-- only a snapped junction of a free town sets the centre; off one
-		-- the picking goes on, its reason shown, so the player clicks again
+		-- only a town without auto zones takes a centre; in another the
+		-- picking goes on, its reason shown, so the player clicks again
 		if not at or at.taken or not m then return true end
 		if not m.ok and not SIZABLE[m.why] then return true end
 		c.mode = "size"
@@ -893,7 +1009,11 @@ function controller.click(c, p, reach, edgeReach, hit, edge)
 			-- nothing is sent: another size may make the zones
 			return true
 		end
-		local ev = event(c, game.EVENTS.add, { node = at.node, radius = c.size, town = at.town })
+		local param = { node = at.node, radius = c.size, town = at.town }
+		if at.free then param.free, param.angle = { at.center[1], at.center[2] }, at.angle end
+		-- only a chosen way: left out, the game script lets the buildings choose
+		param.option = c.option
+		local ev = event(c, game.EVENTS.add, param)
 		controller.setMode(c, "idle")
 		return true, ev
 	end
@@ -1082,6 +1202,30 @@ function controller.message(c, nameOf)
 	return key, {}
 end
 
+-- The type of a zone chosen in its window: the event, nil when there is
+-- nothing to send (no such zone, an N zone, a type it cannot take, the type
+-- it has). The selection stays, so the same window shows the answer.
+function controller.setUse(c, id, use)
+	local z = controller.zone(c, id)
+	if not z then
+		c.why = "no_zone"
+		return nil
+	end
+	if z.kind ~= "auto" or type(use) ~= "string" or not controller.USE[use] then
+		c.why = "bad_use"
+		return nil
+	end
+	local same = true
+	for _, p in ipairs(type(z.parcels) == "table" and z.parcels or {}) do
+		if type(p) == "table" and p.use ~= use then same = false end
+	end
+	-- while an answer is awaited the zones here may be older than the last
+	-- choice, so the game script says whether it is the same
+	if same and c.waitSeq == nil then return nil end
+	c.why = nil
+	return event(c, game.EVENTS.setUse, { id = id, use = use })
+end
+
 -- the use names the zone window shows
 controller.USE = { R = "EZ_USE_R", C = "EZ_USE_C", I = "EZ_USE_I" }
 
@@ -1097,6 +1241,8 @@ local function useOf(z)
 	local p1 = type(z.parcels) == "table" and z.parcels[1] or nil
 	return type(p1) == "table" and controller.USE[p1.use] and p1.use or "R"
 end
+
+controller.useOf = useOf
 
 function controller.zoneInfo(z)
 	local use = useOf(z)
@@ -1131,7 +1277,8 @@ local function plainPreview(pv)
 	if type(pv) ~= "table" then return nil end
 	local out = {}
 	for _, k in ipairs({ "node", "d", "radius", "angle", "n", "ms", "rebuilt", "why",
-		"readR", "edges", "buildings", "pending" }) do out[k] = pv[k] end
+		"readR", "edges", "buildings", "pending", "free", "read", "option", "chosen" }) do out[k] = pv[k] end
+	if type(pv.center) == "table" then out.center = { pv.center[1], pv.center[2] } end
 	if type(pv.uses) == "table" then
 		out.uses = {}
 		for i = 1, 4 do out.uses[i] = pv.uses[i] or "-" end
@@ -1232,7 +1379,7 @@ function controller.view(c)
 		use = c.use, shape = c.shape, draft = draft,
 		drag = c.drag and { i = c.drag.i, p = c.drag.p } or nil,
 		why = c.why, whyTown = c.whyTown, kept = c.kept and c.kept.why or nil, zones = type(c.zones) == "table" and #c.zones or 0, sent = c.sent,
-		preview = plainPreview(c.preview), rebuilt = c.rebuilt,
+		preview = plainPreview(c.preview), rebuilt = c.rebuilt, option = c.option, tip = controller.tip(c),
 		hover = c.hover and { kind = c.hover.kind, id = c.hover.id, i = c.hover.i } or nil,
 	}
 end

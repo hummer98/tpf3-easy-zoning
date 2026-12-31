@@ -35,7 +35,7 @@ USES = ("EZ_USE_R", "EZ_USE_C", "EZ_USE_I", "EZ_USE_N")
 HINTS = ("EZ_HINT_IDLE", "EZ_HINT_PICK", "EZ_HINT_SIZE", "EZ_HINT_RECT",
          "EZ_HINT_POLY", "EZ_HINT_EDIT")
 TIPS = ("EZ_SNAP", "EZ_SNAP_ONLY_POINTS", "EZ_CLEAR", "EZ_CLEAR_ONLY_N",
-        "EZ_TITLE")
+        "EZ_TITLE", "EZ_TIP_ROTATE", "EZ_TIP_SWAP")
 # font_scaling.css.lua: font-scale-body and -annotation, by the text size
 BODY = {"small": 14, "medium": 17, "large": 19}
 ANNOTATION = {"small": 12, "medium": 15, "large": 17}
@@ -50,7 +50,8 @@ HINT_LINES, STATE_LINES = 4, 3
 # values as long as they come, for the placeholders
 LONG = {"town": "Bad Kleinkirchheim", "n": "9999", "k": "999", "r": "2000",
         "id": "9999", "mod": "Smart Zoning", "a": "Town Zoning",
-        "b": "Smart Zoning"}
+        "b": "Smart Zoning", "key": "W" * 24, "rotate": "Ctrl",
+        "swap": "Shift"}
 
 CSS_LUA = """
 local env = setmetatable({}, { __index = _G })
@@ -274,12 +275,17 @@ class WidthTest(unittest.TestCase):
                           self.m.inner(font), (lang, font, key))
 
     def test_the_zone_window(self):
-        # 420 wide at every text size: the type beside its picture, and
-        # Remove with its trash bin (the pictures' size is not measured: 64
-        # is a guess on the large side)
+        # 420 wide at every text size: a no-building zone's type beside its
+        # picture, and Remove with its trash bin (the pictures' size is not
+        # measured: 64 is a guess on the large side); the others' three type
+        # buttons in one row, by their words: the minSize gives way where the
+        # row is short, as the panel's four do at small (use_room)
         room = self.m.inner("small")
         for lang, font, px in self.each():
-            for key in USES + ("EZ_REMOVE",):
+            row = sum(PAD + SWATCH + self.m.width(lang, self.s[lang][key], px)
+                      for key in USES[:3])
+            self.fits(row + 2 * GAP, room, (lang, font, "types"))
+            for key in ("EZ_USE_N", "EZ_REMOVE"):
                 self.fits(64 + GAP + PAD
                           + self.m.width(lang, self.s[lang][key], px),
                           room, (lang, font, key))
@@ -287,7 +293,7 @@ class WidthTest(unittest.TestCase):
     def test_the_hints_height(self):
         for lang, font, px in self.each():
             for key in HINTS:
-                n = self.m.lines(lang, self.s[lang][key], px,
+                n = self.m.lines(lang, fill(self.s[lang][key]), px,
                                  self.m.hint_room(font))
                 self.assertLessEqual(n, HINT_LINES, (lang, font, key))
 
@@ -322,7 +328,7 @@ class WidthTest(unittest.TestCase):
     def test_the_tooltips_lines(self):
         for lang in ADDED:
             for key in TIPS:
-                for line in self.s[lang][key].split("\n"):
+                for line in fill(self.s[lang][key]).split("\n"):
                     self.fits(self.m.width(lang, line, BODY["large"]),
                               TIP_MAX, (lang, key, line))
 

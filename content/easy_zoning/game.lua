@@ -30,6 +30,7 @@ game.EVENTS = {
 	addPoint = "hummer_easy_zoning.addPoint",
 	delPoint = "hummer_easy_zoning.delPoint",
 	remove = "hummer_easy_zoning.remove",
+	setUse = "hummer_easy_zoning.setUse",
 	dump = "hummer_easy_zoning.e2e.dump",
 	migrate = "hummer_easy_zoning.migrate",
 	watch = "hummer_easy_zoning.e2e.watch",
@@ -182,10 +183,16 @@ local function logSlowBuild(w, b)
 		b.edges and tostring(b.edges) or "-", b.buildings))
 end
 
--- The three auto zones around a junction.
--- param: { node | p = {x, y}, radius, town }. With p only, the junction is
--- the one nearest p (a click lands beside it; the probe's e2e.add sends
--- p). The streets and buildings are read in the square's circumcircle
+-- The three auto zones around a junction, or around any other place.
+-- param: { node | p = {x, y} | free = {x, y}, angle, radius, town, option }.
+-- option: which parcels take commercial and industrial (assign.OPTIONS), only
+-- when the player turned or swapped the preview. free: the
+-- centre is that very place, divided by a straight cross turned by angle
+-- (radians, 0 when it is no number); no street is read, the window looked at
+-- them for the angle. It goes before node and p, and a broken one is refused
+-- rather than left out: the zones would come up around another centre.
+-- With p only, the junction is the one nearest p (a click lands beside it;
+-- the probe's e2e.add sends p). The streets and buildings are read in the square's circumcircle
 -- (make.readR), counted once, here; the uses do not change later. town:
 -- the town entity the window read at the click with getClosestTown (the
 -- game script does not read it); one town, one
@@ -200,10 +207,12 @@ function game.addAuto(s, param, w)
 		if taken then return zones.refuse(s, "town_has_zone", { town = town, id = taken.id }) end
 	end
 	local R = input.radius(param.radius)
-	local node = num(param.node)
-	local at = node and w.nodeXY(node) or pointOf(param.p)
+	local free = param.free ~= nil
+	local node = not free and num(param.node) or nil
+	local at
+	if free then at = pointOf(param.free) else at = node and w.nodeXY(node) or pointOf(param.p) end
 	if not at then return zones.refuse(s, node and "no_node" or "bad_point", { node = node }) end
-	if not node then
+	if not node and not free then
 		-- the junction nearest the point, then the big read around it
 		node = w.nearestNode(w.readNet(at[1], at[2], game.SNAP_NET_R), at[1], at[2])
 		if not node then return zones.refuse(s, "no_node", { p = at }) end
@@ -212,14 +221,20 @@ function game.addAuto(s, param, w)
 	local readR = make.readR(R)
 	local clock = w.micros
 	local t0 = clock and clock()
-	local net, edges = w.readNet(at[1], at[2], readR)
+	local net, edges
+	if not free then net, edges = w.readNet(at[1], at[2], readR) end
 	if type(net) ~= "table" then net = {} end
 	local t1 = t0 and clock()
-	local c = net[node] and net[node].pos or at
+	local c = node and net[node] and net[node].pos or at
 	local buildings = w.readBuildings(c[1], c[2], readR, w.gameTime())
 	if type(buildings) ~= "table" then buildings = {} end
 	local t2 = t0 and clock()
-	local made = make.build(net, node, R, buildings)
+	local made
+	if free then
+		made = make.buildAt(at, num(param.angle) or 0, R, buildings, param.option)
+	else
+		made = make.build(net, node, R, buildings, nil, param.option)
+	end
 	local t3 = t0 and clock()
 	local build = buildStat(s, R, readR, edges, #buildings, made, t0, t1, t2, t3)
 	s.build = build
@@ -366,6 +381,25 @@ function game.remove(s, param, w)
 	return last
 end
 
+-- The type of a zone changed in its window. param: { id, use = "R" | "C" | "I" }.
+-- The patrol is told as for a moved point with the shape unchanged: the
+-- zone holds from now on under its new type, so what was finished before
+-- stays, and so does what an overlapped zone let be; what is being built
+-- is judged by the new type at once.
+function game.setUse(s, param, w)
+	local z, why = zones.canSetUse(s, param.id, param.use)
+	if not z then return zones.refuse(s, why, { id = param.id }) end
+	if why == "same" then
+		s.last = { ok = true, id = z.id, use = param.use, same = true, t = s.t }
+		return s.last
+	end
+	local now = w.gameTime()
+	local others = patrol.changing(s, w, z, zones.polysOf(z), now)
+	local last = zones.setUse(s, z, param.use)
+	patrol.changed(s, w, z, others, now)
+	return last
+end
+
 -- a one-line, plain view of a value for the log (keys sorted, depth 6)
 function game.encode(v, depth)
 	depth = depth or 0
@@ -497,6 +531,8 @@ function game.handle(s, name, param, w, log)
 		last = game.edit(s, "delPoint", param, w)
 	elseif name == E.remove then
 		last = game.remove(s, param, w)
+	elseif name == E.setUse then
+		last = game.setUse(s, param, w)
 	elseif name == E.migrate then
 		last = game.migrate(s, param)
 	elseif name == E.watch then

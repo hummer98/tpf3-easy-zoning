@@ -4,8 +4,8 @@
 
 **What this mod does:** zones a town into residential (R), commercial (C),
 industrial (I) and no-build (N) areas, so each kind of building grows where
-you want it. Click near a junction and set the size to zone the town around
-it; you can also draw zones yourself.
+you want it. Click a place in a town and set the size to zone the area
+around it; you can also draw zones yourself.
 
 ## FAQ
 
@@ -14,7 +14,9 @@ running, and can take about half a minute. While the game is paused,
 buildings in no-build zones and buildings of the wrong use are not removed;
 let time run and they are.
 
-**Can I change a zone's type?** No. Delete the zone and draw a new one.
+**Can I change a zone's type?** Yes, between residential, commercial and
+industrial: click the zone and pick the type in its window. To change to or
+from a No building zone, delete the zone and draw a new one.
 
 **Can I add it to a game I am already playing?** Yes.
 
@@ -24,20 +26,26 @@ let time run and they are.
   of the screen, to the right of the Data Layers button. While its window is
   open, the map switches to the Towns Layer and shows the zones' colours;
   closing it brings back the view you had.
-- **Auto zone:** press "Auto zone", click near a junction to set the center,
-  move the cursor to set the size of the square (100 to 2000 m from the
-  center to an edge, in steps of 50 m) and click again. Above 800 m the
-  preview is updated when the cursor stops for a moment. The square turns
-  with the road leaving the junction whose first stretch is longest. The
-  areas are set automatically from how the existing buildings are spread:
-  the square is split along the streets into four quarters, one commercial,
-  one industrial and two residential. One auto zone per town; if the square
-  has no commercial or no industrial building, no zone is made and the
-  window says why. Right-click or Esc cancels.
+- **Auto zone:** press "Auto zone", click to set the center (within 35 m of
+  a junction, it snaps to the junction), move the cursor to set the size of
+  the square (100 to 2000 m from the center to an edge, in steps of 50 m)
+  and click again. Above 800 m the preview is updated when the cursor stops
+  for a moment. At a junction, the square turns with the road leaving it
+  whose first stretch is longest, and is split along the streets. Anywhere
+  else, the place you click is the center and a straight cross splits the
+  square, in line with the nearest road within 35 m; its borders can run
+  through the middle of buildings and lots. The areas are set automatically
+  from how the existing buildings are spread: the square has four quarters,
+  one commercial, one industrial and two residential. While you set the
+  size, Ctrl rotates them by 90° and Shift swaps commercial and industrial.
+  One auto zone per
+  town; if the square has no commercial or no industrial building, no zone
+  is made and the window says why. Right-click or Esc cancels.
 - **Draw zones yourself:** pick Residential, Commercial, Industrial or No
   building, and "Drag" (a rectangle) or "Click points" (a polygon: click
   the corners, then the first corner again or double-click to close).
-- **Edit a zone:** click it. Its window shows its type and "Remove". Drag a
+- **Edit a zone:** click it. Its window has "Remove" and, for an R, C or I
+  zone, buttons to change its type between the three. Drag a
   point to move it, right-click a point to delete it. Near an edge, a mark
   shows where a double-click adds a point; the point goes on the edge.
   Snapping to junctions and roads, for a point you drag or a corner you
@@ -137,23 +145,23 @@ the game's staging area for the in-game upload. Versions and releases:
 
 **Easy Zoning（Transport Fever 3）**
 
-**この MOD がすること:** 町を住宅（R）・商業（C）・工業（I）・建設禁止（N）の区域に分け、建物を望む所に建たせます。交差点の近くをクリックして大きさを決めると、周りの町を区域に分けます。区域は自分でも描けます。
+**この MOD がすること:** 町を住宅（R）・商業（C）・工業（I）・建設禁止（N）の区域に分け、建物を望む所に建たせます。町の中をクリックして大きさを決めると、周りを区域に分けます。区域は自分でも描けます。
 
 ### よくある質問
 
 **撤去されません。壊れていますか？** 撤去は時間が進んでいる間だけ動き、30 秒ほどかかることがあります。一時停止中は、建設禁止の区域の建物も、用途に合わない建物も撤去されません。時間を進めると撤去されます。
 
-**区域の種類を変えられますか？** 変えられません。区域を削除して、描き直してください。
+**区域の種類を変えられますか？** 住宅・商業・工業の間は変えられます。区域をクリックして、区域のウィンドウで種類を選んでください。建設禁止に変えるとき・建設禁止から変えるときは、区域を削除して、描き直してください。
 
 **遊んでいる途中のゲームに入れられますか？** 入れられます。
 
 ### 使い方
 
 - **開き方:** Easy Zoning のボタン（町の建物の絵）は、画面の左上、データレイヤーのボタンの右にあります。ウィンドウが開いている間は、地図が町レイヤーに切り替わり、区域の色が出ます。閉じると、前に見ていた表示に戻ります。
-- **自動配置:** 「自動配置」を押し、交差点の近くでクリックして中心を決め、カーソルを動かして四角の大きさ（中心から辺まで 100〜2000 m、50 m 刻み）を決めて、もう一度クリックします。800 m を超える大きさでは、カーソルを止めるとプレビューが更新されます。四角の向きは、交差点から出る道路のうち、最初の区間がいちばん長いものにそろいます。今ある建物の分布から、エリアを自動的に設定します。四角を道路に沿って 4 つに分け、商業 1・工業 1・住宅 2 の割合にします。自動配置は町に 1 つで、四角の中に商業か工業の建物が無いときは作らず、理由をウィンドウに出します。右クリックか Esc で取り消します。
+- **自動配置:** 「自動配置」を押し、クリックで中心を決め（35 m 以内に交差点があれば、交差点が中心になります）、カーソルを動かして四角の大きさ（中心から辺まで 100〜2000 m、50 m 刻み）を決めて、もう一度クリックします。800 m を超える大きさでは、カーソルを止めるとプレビューが更新されます。交差点が中心のときは、四角の向きが、交差点から出る道路のうち最初の区間がいちばん長いものにそろい、道路に沿って 4 つに分けます。ほかの所では、クリックした場所を中心に、まっすぐな十字で 4 つに分けます。十字の向きは、35 m 以内のいちばん近い道路にそろいます。この場合、区域の境界が、建物や区画の途中を横切ることがあります。今ある建物の分布から、エリアを自動的に設定します。4 つの割合は、商業 1・工業 1・住宅 2 です。大きさを決めている間は、Ctrl で区分けを 90 度回転し、Shift で商業と工業を入れ替えられます。自動配置は町に 1 つで、四角の中に商業か工業の建物が無いときは作らず、理由をウィンドウに出します。右クリックか Esc で取り消します。
 - **自分で描く:** 住宅・商業・工業・建設禁止のどれかと、「ドラッグで指定」（矩形）か「ポイントで指定」（多角形。角を順にクリックし、最初の角をもう一度クリックするかダブルクリックで閉じます）を選びます。
-- **区域の編集:** 区域をクリックすると、区域のウィンドウに種類と「削除」が出ます。点のドラッグで移動、点の右クリックで削除ができます。辺の近くにマウスを置くと印が出て、ダブルクリックでその位置に点を追加できます（点は辺の上に付きます）。点を動かすときと、ポイントで描くときの、交差点・道路へのスナップは入・切できます。
-- **区域の働き:** 住宅・商業・工業の区域では、区域を作ったあとに建ち始めた、用途に合わない建物を撤去します。建設禁止の区域では、建ち始めた建物をすべて撤去します。どちらも、区域を描いたときに工事中だった建物を含みます。住宅・商業・工業の区域が重なった所では、描いた順に関係なく、重なっている区域のどの用途の建物も残ります。住宅と商業を重ねると、両方が建つ街区になります。上に描いて「ここだけ工業」にはできないので、下の区域の形を直してください。今あるセーブで重ねている所も同じ動きになります。建設禁止の区域は、重なっていても必ず優先されます。町ごとに、ゲームの時間で約 24 秒に 1 回調べるので、建ち終わってから撤去されることもあります。離れた町が区域まで伸びてきたときは、数分かかることがあります。区域を作る前（区域の形を変えたときは、変える前）に完成していた建物は、町が建て替えるまで残ります。建設禁止の区域を描くときに、区域の中の区画を、建ち終わった建物ごと消すことも選べます（初期設定は切）。面する道路を、車両がいないときに 1 本ずつ、区画なしで作り直します。トラムの線路は消しません。
+- **区域の編集:** 区域をクリックすると、区域のウィンドウに種類と「削除」が出ます。住宅・商業・工業の区域は、種類のボタンで、この 3 つの間で種類を変えられます。点のドラッグで移動、点の右クリックで削除ができます。辺の近くにマウスを置くと印が出て、ダブルクリックでその位置に点を追加できます（点は辺の上に付きます）。点を動かすときと、ポイントで描くときの、交差点・道路へのスナップは入・切できます。
+- **区域の働き:** 住宅・商業・工業の区域では、区域を作ったあとに建ち始めた、用途に合わない建物を撤去します。建設禁止の区域では、建ち始めた建物をすべて撤去します。どちらも、区域を描いたときに工事中だった建物を含みます。住宅・商業・工業の区域が重なった所では、描いた順に関係なく、重なっている区域のどの用途の建物も残ります。住宅と商業を重ねると、両方が建つ街区になります。上に描いて「ここだけ工業」にはできないので、下の区域の形を直してください。今あるセーブで重ねている所も同じ動きになります。建設禁止の区域は、重なっていても必ず優先されます。町ごとに、ゲームの時間で約 24 秒に 1 回調べるので、建ち終わってから撤去されることもあります。離れた町が区域まで伸びてきたときは、数分かかることがあります。区域を作る前（区域の形や種類を変えたときは、変える前）に完成していた建物は、町が建て替えるまで残ります。建設禁止の区域を描くときに、区域の中の区画を、建ち終わった建物ごと消すことも選べます（初期設定は切）。面する道路を、車両がいないときに 1 本ずつ、区画なしで作り直します。トラムの線路は消しません。
 - **Town Zoning・Smart Zoning からの移行:** それらの MOD の区域があるゲームで Easy Zoning が初めて動いたときに、Easy Zoning の区域として追加するかを 1 回だけ聞きます。追加のあとは、元の MOD を外してください。
 
 ### 互換性

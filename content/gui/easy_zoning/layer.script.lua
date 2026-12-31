@@ -4,16 +4,19 @@
 -- In the window, one row as Town Zoning's: under "Add zone" the two adds
 -- as one group of icon buttons, then snap and clear as icon toggles:
 --   * "Junction": the zones follow the mouse, snapped to the
---     nearest junction (pick); a click sets the centre (off a junction it
---     sets nothing and the pick goes on), the mouse sets the size (size), a
---     second click adds the three zones. Right-click or Esc cancels.
+--     nearest junction, or around the mouse itself where none is near
+--     (pick); a click sets the centre, the mouse sets the size (size), a
+--     second click adds the three zones. Right-click or Esc cancels. In
+--     size, Ctrl turns the three zones by 90 degrees and Shift exchanges
+--     commercial and industrial; a note beside the mouse says so.
 --   * "No building": two clicks, the diagonal of an axis-aligned rectangle.
 --   * A click on a zone selects it (edit): its points are drawn; a press on
 --     one grabs it, a double-click on an edge adds a point, a right-click on
 --     a point deletes it, a right-click elsewhere or Esc leaves it.
 --   * While a zone is selected, the zone window (zone_window.lua) shows
---     beside the window: the zone's type and "Remove" (with a trash bin). Its ✕, Esc or a
---     right-click off a point leaves the zone.
+--     beside the window: the zone's type, as three buttons that change it
+--     (a no-building zone's is only named), and "Remove" (with a trash
+--     bin). Its ✕, Esc or a right-click off a point leaves the zone.
 --   * Snap on (default) pulls a released point to a junction or a street.
 --   * While the window is open the zones are drawn on the map, the towns
 --     data layer is open beside it and the layer buttons do not close it
@@ -50,6 +53,10 @@ local function build()
 
 	local WINDOW_ID = "hummer_easy_zoning.window"
 	local TOOL = "hummer_easy_zoning"
+	-- the keys that turn and swap in size, as vanilla's builder reads them
+	-- for its own modes (construction_react_util.tl 1925, 2375 [ソース,
+	-- 40464]): Ctrl and Shift unless the player set others
+	local ROTATE_KEY, SWAP_KEY = "IA_SECONDARY_MODE", "IA_PRECISION_MODE"
 	local ICON = "::/gui/construction/menu/menu_categories/category_town.tga"
 	-- the window's buttons, the game's own pictures (as Town Zoning's): the
 	-- construction menu's junction and grass (Town Zoning's no-build), the
@@ -141,6 +148,11 @@ local function build()
 		drawn = 0,       -- the zone keys on the map
 		step = 0,        -- the panel's steps (the right-click and back fold)
 		clock = nil,     -- api.type.Clock, made once
+		-- the two keys of size: whether they can be read here (nil before
+		-- the first reading; false: no note is shown), their names as the
+		-- player has them, the error logged; tip: the note's text while it
+		-- shows
+		keys = { ok = nil, rotate = "Ctrl", swap = "Shift", logged = nil, tip = nil },
 		-- the layer bar: assist sent, the layer
 		-- before the window opened, the button opened, what closing did,
 		-- the layer last read, the colours and their version; the layer read
@@ -648,11 +660,13 @@ local function build()
 	end
 
 	-- what the preview marks show: drawn again only when it moves (a Moved
-	-- on the same junction at the same size draws nothing)
+	-- on the same junction at the same size draws nothing; off the
+	-- junctions the centre and its angle move with the mouse)
 	local function markSig(c)
 		local at = c.pickAt
+		local mid = at and at.center or {}
 		return table.concat({ tostring(c.mode), tostring(c.size), tostring(c.made),
-			tostring(at and at.node), tostring(c.use), tostring(c.shape),
+			tostring(at and at.node), tostring(mid[1]), tostring(mid[2]), tostring(at and at.angle), tostring(c.use), tostring(c.shape),
 			tostring(c.draft and (c.draft.pts and #c.draft.pts or "r")) }, "|")
 	end
 
@@ -867,7 +881,7 @@ local function build()
 
 	-- The marks of the mode: the points of the zone being edited and the
 	-- shape while a point is dragged, the first corner of an N zone and the
-	-- rectangle to the mouse, the zones of the junction while picking and
+	-- rectangle to the mouse, the auto zones while picking and
 	-- sizing. The zones themselves are drawZones.
 	local function drawMarks()
 		clearMarks()
@@ -1473,6 +1487,24 @@ local function build()
 	-- (zoneCloseShown)
 	local function zoneDeleteShown() if S.zw.params then S.zw.params.delete() end end
 
+	-- the type buttons the same way: a click made for the zone before
+	-- changes the zone shown, never one no longer seen. A no-building
+	-- zone has none
+	local function zoneUseShown(use)
+		if S.zw.params and S.zw.params.setUse then S.zw.params.setUse(use) end
+	end
+
+	-- the types a zone can be changed to: not to or from no building,
+	-- which has no parcels to give a use (zones.setUse)
+	local function usesFor(typeKey)
+		if typeKey == "EZ_USE_N" then return nil end
+		local out = {}
+		for _, u in ipairs(USE_ORDER) do
+			if u ~= "N" then out[#out + 1] = { use = u, key = "EZ_USE_" .. u, text = T("EZ_USE_" .. u) } end
+		end
+		return out
+	end
+
 	syncZoneWindow = function()
 		local c = S.ctl
 		local z = S.open and c.mode == "edit" and c.selected ~= nil and controller.zone(c, c.selected) or nil
@@ -1498,6 +1530,16 @@ local function build()
 			local sent = send(ev)
 			S.zw.deleted = ev and { name = ev.name, param = ev.param, sent = sent == true } or nil
 		end
+		local uses = usesFor(typeKey)
+		-- the selection stays: the answer's refresh changes the window's
+		-- type and the map's color, the zone still being edited
+		local function setUse(use)
+			clicked(function()
+				local ev = controller.setUse(S.ctl, id, use)
+				local sent = send(ev)
+				S.zw.used = ev and { name = ev.name, param = ev.param, sent = sent == true } or nil
+			end)()
+		end
 		local params = {
 			title = controller.fill(T("EZ_ZONE_TITLE"), { id = id }),
 			typeText = T(typeKey), type = typeKey, cls = cls, serial = serial, zone = id,
@@ -1505,6 +1547,7 @@ local function build()
 			-- function); its click and the probe's ui.zoneDelete run this
 			removeText = T("EZ_REMOVE"),
 			delete = clicked(remove), onDelete = zoneDeleteShown,
+			uses = uses, setUse = uses and setUse or nil, onUse = zoneUseShown,
 			onClose = function() zoneCloseShown(gen) end,
 			onBack = zoneBack,
 		}
@@ -1527,8 +1570,87 @@ local function build()
 	-- the zone window as the probe reads it
 	local function zoneWindowView()
 		return { open = S.zw.open == true, id = zone_window.KEY, zone = S.zw.zone, type = S.zw.type,
-			serial = S.zw.serial, cls = S.zw.cls, err = S.zw.err }
+			serial = S.zw.serial, cls = S.zw.cls, err = S.zw.err,
+			-- whether its type buttons show (not for no building)
+			canSetUse = S.zw.open == true and S.zw.params ~= nil and S.zw.params.uses ~= nil }
 	end
+
+	-- Reads one modifier key: true, false, or nil in a game without the call.
+	-- type() of inputAction's functions is "table", not "function" [計測,
+	-- 40460], so only nil is asked and the call itself decides.
+	local function keyDown(id)
+		local ok, r = pcall(function()
+			local f = api.gui.inputAction.modifierOnlyActionIsActive
+			if f == nil then return nil end
+			return f(id)
+		end)
+		if ok and type(r) == "boolean" then return r end
+		if not ok and S.keys.logged == nil then
+			S.keys.logged = tostring(r)
+			log("could not read the keys: " .. S.keys.logged)
+		end
+		return nil
+	end
+
+	-- the key as the player has it set, else the name it has at first: what
+	-- comes back for a gamepad or an unset key was not seen, so anything
+	-- that is not a short line is left out
+	local function keyName(id, first)
+		local ok, r = pcall(function()
+			local f = api.util.getKeyName
+			if f == nil then return nil end
+			return f(id)
+		end)
+		if ok and type(r) == "string" and #r <= 24 and r:find("%S") and not r:find("%c") then return r end
+		return first
+	end
+
+	-- One reading of the two keys, only in size (onStep below). True when
+	-- something shown changed.
+	local function readKeys()
+		local c, k = S.ctl, S.keys
+		-- the step was queued: the size may be gone by now
+		if not S.open or c.mode ~= "size" then return false end
+		local changed = false
+		-- once a size: the keys can be set anew between two
+		if c.held == nil then
+			local a, b = keyName(ROTATE_KEY, "Ctrl"), keyName(SWAP_KEY, "Shift")
+			changed = a ~= k.rotate or b ~= k.swap
+			k.rotate, k.swap = a, b
+		end
+		local rotate, swap = keyDown(ROTATE_KEY), keyDown(SWAP_KEY)
+		local ok = rotate ~= nil and swap ~= nil
+		if ok ~= k.ok then k.ok, changed = ok, true end
+		-- one that cannot be read is not pressed, and its note would lie: both off
+		if not ok then rotate, swap = false, false end
+		if controller.keys(c, rotate, swap) then
+			drawMarks()
+			changed = true
+		end
+		return changed
+	end
+
+	-- the note's text, nil when there is none to show
+	local function keyTipText()
+		local k = S.keys
+		if not k.ok or not controller.tip(S.ctl) then return nil end
+		return controller.fill(T("EZ_TIP_ROTATE"), { key = k.rotate }) .. "\n"
+			.. controller.fill(T("EZ_TIP_SWAP"), { key = k.swap })
+	end
+
+	-- The note beside the mouse, registered once. The tooltip's box is drawn
+	-- by selectors naming vanilla's own recipes; under one of ours only this
+	-- class brings it (Cursor Altitude Tooltip's, seen in the game). It lets
+	-- the mouse through: the clicks under it are the tool's.
+	local KeyTip = react.RegisterRecipe("HummerEasyZoningKeyTip", function(param)
+		react.setMouseTransparent(true)
+		return builtin.BoxLayout{ children = {
+			builtin.TextView{
+				meta = { class = "font-scale-tooltip, default-tooltip-configuration", mouseTransparent = true },
+				text = param.text,
+			},
+		} }
+	end)
 
 	local Panel = react.RegisterRecipe("HummerEasyZoningPanel", function(params)
 		local rev = react.useState(0)
@@ -1536,7 +1658,9 @@ local function build()
 		S.bump = function() rev:set(rev:old() + 1) end
 		local c = S.ctl
 
+		S.keys.tip = payload and payload.setActionFn and keyTipText() or nil
 		if payload and payload.setActionFn then
+			local tip = S.keys.tip
 			payload.setActionFn(function()
 				local children = {
 					builtin.Selector{
@@ -1554,13 +1678,16 @@ local function build()
 				-- them (Town Zoning's LayerConfig child)
 				local config = S.lay.now and S.lay.now ~= "none" and S.lay.config or nil
 				if config then children[#children + 1] = builtin.LayerConfig{ config = config } end
+				if tip then children[#children + 1] = builtin.ActionTooltip{ recipe = KeyTip, param = { text = tip } } end
 				return builtin.ActionDescriptor{
 					tool = TOOL,
 					terrainCirclePolicy = "Never",
 					onBack = function() back(params.onClose) end,
 					children = children,
 				}
-			end, "HummerEasyZoningAction/" .. tostring(S.lay.version))
+			end, "HummerEasyZoningAction/" .. tostring(S.lay.version)
+				-- the action is made anew only under another key
+				.. (tip and "/tip/" .. S.keys.rotate .. "/" .. S.keys.swap or ""))
 		end
 
 		-- Esc steps back first, as a right-click does; the window closes only
@@ -1607,6 +1734,7 @@ local function build()
 			controller.close(c)
 			clearMarks()
 			S.water, S.aim, S.lost, S.plans = nil, nil, nil, {}
+			S.keys.tip = nil
 			drawZones()
 			-- closes the zone window (S.open is false)
 			syncZoneWindow()
@@ -1631,6 +1759,18 @@ local function build()
 					if not ok then log("could not build the preview: " .. tostring(built))
 					elseif built then drawMarks(); redraw() end
 				end, "HummerEasyZoning:settle")
+			end
+			-- the keys, read only while they mean something
+			if c.mode == "size" then
+				react.enqueueJoin(function()
+					local ok, changed = pcall(readKeys)
+					if not ok then
+						if S.keys.logged ~= tostring(changed) then
+							S.keys.logged = tostring(changed)
+							log("the keys raised: " .. S.keys.logged)
+						end
+					elseif changed then redraw() end
+				end, "HummerEasyZoning:keys")
 			end
 		end)
 
@@ -1685,8 +1825,8 @@ local function build()
 		add(useGroup(c, shown))
 		-- one row in the window's width (layer.css.lua). Clear only for N:
 		-- an R, C or I zone drawn clears nothing. Snap not while
-		-- auto-placing: it always takes the junction. While one cannot be
-		-- pressed its tooltip says why
+		-- auto-placing: it always takes a junction near the mouse. While
+		-- one cannot be pressed its tooltip says why
 		local snapOn = controller.snapAllowed(c)
 		shown.snapTip = snapOn and "EZ_SNAP" or "EZ_SNAP_ONLY_POINTS"
 		local clearOn = controller.clearAllowed(c)
@@ -1702,7 +1842,8 @@ local function build()
 		if picking(c) then
 			add(text(controller.fill(T("EZ_SIZE"), { r = c.size }), "font-scale-body, hummer-easy-zoning-size"))
 		end
-		add(content_card.makeInfoHint(T(controller.hintKey(c)), true))
+		add(content_card.makeInfoHint(controller.fill(T(controller.hintKey(c)),
+			{ rotate = S.keys.rotate, swap = S.keys.swap }), true))
 		local why, whyVals = controller.message(c, nameOf)
 		-- the gaps below the hint are on these lines, not on the hint: a
 		-- class on makeInfoHint's part kept the window from opening
@@ -1797,6 +1938,12 @@ local function build()
 			if ok then S.lay.now = now end
 			return layerView()
 		end,
+		-- the note of the two keys: whether it shows, its text, the keys'
+		-- names and whether they can be read (nil before the first size)
+		keyTip = function()
+			local k = S.keys
+			return { shown = k.tip ~= nil, text = k.tip, rotate = k.rotate, swap = k.swap, readable = k.ok, err = k.logged }
+		end,
 		-- the panel's buttons as drawn now
 		-- written by the last build of the panel; none built yet: auto false
 		buttons = function() return S.shown or { auto = false } end,
@@ -1856,6 +2003,13 @@ local function build()
 			if S.zw.params then S.zw.params.onDelete() end
 			return S.zw.deleted
 		end,
+		-- a type button of the zone window; false for a zone without them
+		zoneUse = function(use)
+			S.zw.used = nil
+			if not (S.zw.params and S.zw.params.uses) then return false end
+			S.zw.params.onUse(use)
+			return S.zw.used
+		end,
 		-- a ✕ of the window opened as serial, come late (for the zone shown)
 		zoneStale = function(serial) closeFor(serial)() end,
 	})
@@ -1889,7 +2043,7 @@ local function build()
 		react.onMount(function() S.lay.pendingBefore = nil end)
 		-- a load whose window unmount did not run leaves the window open in
 		-- S: openWindow's guard would then refuse every click
-		react.onMount(function() S.open, S.lost, S.plans = false, nil, {} end)
+		react.onMount(function() S.open, S.lost, S.plans, S.keys.tip = false, nil, {}, nil end)
 		-- nor the zone window: the load took it, and a selection of the game
 		-- before would match the same id, type and place, so sync would see
 		-- nothing to do and leave no window while reading it open (an
@@ -1897,7 +2051,7 @@ local function build()
 		react.onMount(function()
 			if S.ctl.mode == "edit" then controller.deselect(S.ctl) end
 			S.zw.open, S.zw.zone, S.zw.type, S.zw.cls, S.zw.sig, S.zw.params = false, nil, nil, nil, nil, nil
-			S.zw.err, S.zw.logged, S.zw.deleted = nil, nil, nil
+			S.zw.err, S.zw.logged, S.zw.deleted, S.zw.used = nil, nil, nil, nil
 			S.zw.seenOpen, S.zw.seenMode, S.zw.seenSel = nil, nil, nil
 		end)
 		react.onStepTimer(function()
