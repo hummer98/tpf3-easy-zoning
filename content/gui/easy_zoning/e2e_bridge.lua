@@ -40,7 +40,8 @@ bridge.env = {
 -- zoneWindow() -> the zone window's state, and the zone window's ways:
 -- zoneClose() (its ✕), zoneBack(both) (its Esc), zoneDelete() (its
 -- Remove) -> the event sent or nil, zoneUse(use) (its type buttons) -> the
--- same, or false for a zone without them, zoneStale(serial) (an older ✕),
+-- same, or false for a zone without them, zoneReplace() (its Replace now)
+-- -> as zoneUse, zoneStale(serial) (an older ✕),
 -- mouse(type, x, y, button) -> what the window's own mouse handler returned }
 local ui = nil
 -- the last state written (game.encode), so an unchanged window writes nothing
@@ -138,7 +139,8 @@ function bridge.apply(u, op, a)
 		if not u.isOpen() then return nil, "the window is not open (send open first)" end
 		-- the zone window's own ways: only while it shows, as the player
 		-- can press them only then
-		if op == "zoneClose" or op == "zoneBack" or op == "zoneDelete" or op == "zoneUse" or op == "zoneStaleClose" then
+		if op == "zoneClose" or op == "zoneBack" or op == "zoneDelete" or op == "zoneUse"
+			or op == "zoneReplace" or op == "zoneStaleClose" then
 			local zw = type(u.zoneWindow) == "function" and u.zoneWindow() or nil
 			if type(zw) ~= "table" or zw.open ~= true then return nil, "no zone window" end
 		end
@@ -234,6 +236,9 @@ function bridge.apply(u, op, a)
 		-- through the button's click, so a refusal is the player's too
 		deleted = u.zoneUse(a.use)
 		if deleted == false then return nil, "this zone's type cannot be changed" end
+	elseif op == "zoneReplace" then
+		deleted = u.zoneReplace()
+		if deleted == false then return nil, "this zone has no Replace now" end
 	elseif op == "zoneStaleClose" then
 		u.zoneStale(a.serial)
 	elseif op == "mouse" then

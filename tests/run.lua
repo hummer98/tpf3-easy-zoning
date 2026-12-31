@@ -3484,6 +3484,13 @@ local function townWorld()
 		end
 		return out, #out + #unread, { unread = unread }
 	end
+	-- the vanilla window's "Historic Preservation" mark
+	w.n.blocked = 0
+	w.blocked = function(e)
+		w.n.blocked = w.n.blocked + 1
+		local b = byId(e)
+		return b ~= nil and b.blocked == true
+	end
 	w.removeBuilding = function(b)
 		if w.refuse then return false end
 		w.sends[#w.sends + 1] = { e = b.entity, at = w.now, built = b.built }
@@ -3841,6 +3848,278 @@ test("patrol: a wrong one finished before any look at it goes, though the type c
 		eq(w.sentIds(), tostring(wrong.entity), since .. " s after it was finished")
 		truthy(w.byId(old.entity))
 	end
+end)
+
+------------------------------------------------------------------------
+-- 20: "Replace now" (game.replace, patrol.replace)
+------------------------------------------------------------------------
+
+-- runs until n buildings were sent, half a minute at most
+local function runUntil(s, w, n)
+	for _ = 1, 150 do
+		if #w.sends >= n then return end
+		w.run(s, 0.2)
+	end
+	error("not sent: " .. n, 2)
+end
+
+-- a state as the game saves it: plain values only, copied
+local function savedCopy(v)
+	if type(v) ~= "table" then return v end
+	local out = {}
+	for k, x in pairs(v) do out[k] = savedCopy(x) end
+	return out
+end
+
+-- what the press must not touch: everything but the answer and its counts
+local function sameBut(a, b, skip)
+	for k, v in pairs(a) do if not skip[k] then eq(game.encode({ v }), game.encode({ b[k] }), "state." .. k) end end
+	for k in pairs(b) do if not skip[k] then truthy(a[k] ~= nil, "a new state." .. k) end end
+end
+
+test("replace: the finished wrong ones of the pressed zone go, and only they (G1)", function()
+	for _, pair in ipairs({ { "R", "C" }, { "R", "I" }, { "C", "R" }, { "C", "I" }, { "I", "R" }, { "I", "C" } }) do
+		local from, to = pair[1], pair[2]
+		local s, w = zones.newState(), townWorld()
+		local wrong = { w.add(50, 50, from, 48000), w.add(150, 60, from, 48000) }
+		local right = w.add(100, 100, to, 48000)
+		-- in the circle around the zone, not in the zone
+		local corner = w.add(205, 100, from, 48000)
+		local other = w.add(1050, 50, to, 48000)
+		local z = drawn(s, w, from, 0, 0, 200, 200)
+		drawn(s, w, from, 1000, 0, 1200, 200)
+		truthy(game.handle(s, E.setUse, { id = z.id, use = to }, w).ok)
+		w.run(s, 60)
+		eq(#w.sends, 0, "not pressed: all stay (G2)")
+		local rev, revision = z.rev, s.revision
+		local last = game.handle(s, E.replace, { id = z.id, seq = 9 }, w)
+		eq(last.ok, true); eq(last.op, "replace"); eq(last.id, z.id); eq(last.seq, 9)
+		eq(last.count, 2); eq(last.kept, 0); eq(last.unread, 0)
+		eq(s.last, last); eq(z.rev, rev); eq(s.revision, revision)
+		w.run(s, 60)
+		eq(w.sentIds(), wrong[1].entity .. "," .. wrong[2].entity, from .. " to " .. to)
+		truthy(w.byId(right.entity) and w.byId(corner.entity) and w.byId(other.entity))
+		eq(patrol.counts(s).pending, 0)
+	end
+end)
+
+test("replace: the wrong ones of the zone next door, in the circle around the pressed one, are neither taken nor counted (G1)", function()
+	local s, w = zones.newState(), townWorld()
+	local own = w.add(50, 50, "R", 48000)
+	-- no type allows these: only the zone they stand in keeps them out
+	local next1 = w.add(210, 100, "R", 48000)
+	local next2 = w.add(220, 100, "R", 48000); next2.blocked = true
+	local next3 = w.add(230, 100, nil, 48000)
+	local z = drawn(s, w, "C", 0, 0, 200, 200)
+	drawn(s, w, "I", 200, 0, 400, 200)
+	local last = game.handle(s, E.replace, { id = z.id }, w)
+	eq(last.count, 1); eq(last.kept, 0); eq(last.unread, 0)
+	eq(patrol.counts(s).pending, 1)
+	w.run(s, 30)
+	eq(w.sentIds(), tostring(own.entity))
+	for _, b in ipairs({ next1, next2, next3 }) do truthy(w.byId(b.entity)) end
+end)
+
+test("replace: where two zones overlap, what either allows stays; pressed in the older or the newer (G3)", function()
+	for _, press in ipairs({ "older", "newer" }) do
+		local s, w = zones.newState(), townWorld()
+		local r = w.add(150, 50, "R", 48000)
+		local c = w.add(160, 50, "C", 48000)
+		local i = w.add(170, 50, "I", 48000)
+		local a = drawn(s, w, "R", 0, 0, 200, 200)
+		local b = drawn(s, w, "C", 100, 0, 300, 200)
+		eq(game.handle(s, E.replace, { id = (press == "older" and a or b).id }, w).count, 1, press)
+		w.run(s, 30)
+		eq(w.sentIds(), tostring(i.entity), press)
+		truthy(w.byId(r.entity) and w.byId(c.entity))
+	end
+end)
+
+test("replace: a finished one under a no-building zone is not taken (G3)", function()
+	local s, w = zones.newState(), townWorld()
+	local under = w.add(150, 50, "R", 48000)
+	local free = w.add(50, 50, "R", 48000)
+	local z = drawn(s, w, "C", 0, 0, 200, 200)
+	eq(game.handle(s, E.addDrawn, { use = "N", poly = box(100, 0, 300, 200) }, w).ok, true)
+	local last = game.handle(s, E.replace, { id = z.id }, w)
+	eq(last.count, 1); eq(last.kept, 0); eq(last.unread, 0)
+	w.run(s, 30)
+	eq(w.sentIds(), tostring(free.entity))
+	truthy(w.byId(under.entity))
+end)
+
+test("replace: preserved, unreadable and unknown ones are not taken but counted (G3b)", function()
+	local s, w = zones.newState(), townWorld()
+	local kept = w.add(50, 50, "R", 48000); kept.blocked = true
+	local fits = w.add(60, 50, "C", 48000); fits.blocked = true
+	local unknown = w.add(70, 50, nil, 48000)
+	local outside = w.add(210, 100, nil, 48000)
+	local z = drawn(s, w, "C", 0, 0, 200, 200)
+	w.run(s, 10)
+	local unread = w.add(80, 50, "R", 48000); unread.unreadable = true
+	local site = w.add(90, 50, "R", w.now); site.blocked = true
+	local last = game.handle(s, E.replace, { id = z.id }, w)
+	eq(last.count, 1, "the site"); eq(last.kept, 1); eq(last.unread, 2)
+	w.run(s, 60)
+	eq(w.sentIds(), tostring(site.entity))
+	for _, b in ipairs({ kept, fits, unknown, outside, unread }) do truthy(w.byId(b.entity)) end
+end)
+
+test("replace: the press alone looks at the preserved mark; one given later does not hold (G3b, G9)", function()
+	local s, w = zones.newState(), townWorld()
+	local list = {}
+	for k = 1, 10 do list[k] = w.add(10 * k, 50, "R", 48000) end
+	local z = drawn(s, w, "C", 0, 0, 200, 200)
+	w.add(150, 150, "R", w.now)
+	w.run(s, 60)
+	eq(w.n.blocked, 0, "not asked while nobody presses")
+	eq(game.handle(s, E.replace, { id = z.id }, w).count, 10)
+	for _, b in ipairs(list) do b.blocked = true end
+	-- still going, so still counted
+	local again = game.handle(s, E.replace, { id = z.id }, w)
+	eq(again.count, 10); eq(again.kept, 0)
+	local asked = w.n.blocked
+	w.run(s, 30)
+	eq(w.n.blocked, asked)
+	eq(#w.sends, 11)
+end)
+
+test("replace: pressed, then a no-building zone on top and the type back: those on the list still go (G3b)", function()
+	local s, w = zones.newState(), townWorld()
+	local b = w.add(50, 50, "R", 48000)
+	local z = drawn(s, w, "C", 0, 0, 200, 200)
+	eq(game.handle(s, E.replace, { id = z.id }, w).count, 1)
+	eq(game.handle(s, E.addDrawn, { use = "N", poly = box(0, 0, 100, 100) }, w).ok, true)
+	eq(game.handle(s, E.setUse, { id = z.id, use = "R" }, w).ok, true)
+	w.run(s, 30)
+	eq(w.sentIds(), tostring(b.entity))
+end)
+
+test("replace: pressed in both overlapping zones, the first removed: the rest stay until pressed again (G3b)", function()
+	local s, w = zones.newState(), townWorld()
+	for k = 1, 10 do w.add(100 + 5 * k, 50, "I", 48000) end
+	local a = drawn(s, w, "R", 0, 0, 200, 200)
+	local b = drawn(s, w, "C", 100, 0, 300, 200)
+	game.handle(s, E.replace, { id = a.id }, w)
+	eq(game.handle(s, E.replace, { id = b.id }, w).count, 10)
+	eq(patrol.counts(s).pending, 10)
+	runUntil(s, w, 1)
+	local n = #w.sends
+	game.handle(s, E.remove, { id = a.id }, w)
+	w.run(s, 30)
+	eq(#w.sends, n)
+	eq(game.handle(s, E.replace, { id = b.id }, w).count, 10 - n)
+	w.run(s, 30)
+	eq(#w.sends, 10)
+end)
+
+test("replace: the type back, a point moved off or the zone removed let the rest stay; another wrong type goes on (G4)", function()
+	for _, way in ipairs({ "back", "move", "remove", "other" }) do
+		local s, w = zones.newState(), townWorld()
+		for k = 1, 12 do w.add(150 + 2 * k, 190, "R", 48000) end
+		local z = drawn(s, w, "C", 0, 0, 200, 200)
+		eq(game.handle(s, E.replace, { id = z.id }, w).count, 12)
+		runUntil(s, w, 1)
+		local n = #w.sends
+		truthy(n < 12)
+		local last
+		if way == "back" then last = game.handle(s, E.setUse, { id = z.id, use = "R" }, w)
+		elseif way == "other" then last = game.handle(s, E.setUse, { id = z.id, use = "I" }, w)
+		elseif way == "move" then last = game.handle(s, E.move, { id = z.id, i = 3, p = { 120, 120 } }, w)
+		else last = game.handle(s, E.remove, { id = z.id }, w) end
+		eq(last.ok, true, way)
+		w.run(s, 60)
+		eq(#w.sends, way == "other" and 12 or n, way)
+		eq(patrol.counts(s).pending, 0, way)
+	end
+end)
+
+test("replace: nothing goes while the time stands; then four a second at most, 300 all go, twice pressed is once listed (G5)", function()
+	local s, w = zones.newState(), townWorld()
+	for k = 0, 299 do w.add(5 + 9 * (k % 20), 5 + 9 * math.floor(k / 20), "R", 48000) end
+	local z = drawn(s, w, "C", 0, 0, 200, 200)
+	w.run(s, 10)
+	eq(game.handle(s, E.replace, { id = z.id }, w).count, 300)
+	eq(game.handle(s, E.replace, { id = z.id }, w).count, 300)
+	eq(patrol.counts(s).pending, 300)
+	for _ = 1, 50 do game.update(s, 0, w) end
+	eq(#w.sends, 0)
+	w.run(s, 100)
+	eq(#w.sends, 300); eq(patrol.counts(s).pending, 0)
+	local per = {}
+	for _, r in ipairs(w.sends) do
+		local k = math.floor((r.at - T0) / 1000 + 0.5)
+		per[k] = (per[k] or 0) + 1
+	end
+	for k, n in pairs(per) do truthy(n <= game.WATCH_MAX, n .. " at second " .. k) end
+end)
+
+test("replace: saved and loaded part way it goes on, with no new key in the save (G6)", function()
+	local s, w = zones.newState(), townWorld()
+	for k = 1, 12 do w.add(10 * k, 50, "R", 48000) end
+	local z = drawn(s, w, "C", 0, 0, 200, 200)
+	-- an entry of the patrol's own, to compare the form with
+	local late = w.add(150, 150, "R", w.now)
+	w.run(s, 0.4)
+	local before = savedCopy(s)
+	game.handle(s, E.replace, { id = z.id }, w)
+	sameBut(before, s, { last = true, pending = true })
+	local known = { e = true, built = true, x = true, y = true, use = true, go = true, was = true, seen = true,
+		sends = true, tries = true, next = true, since = true }
+	for _, it in pairs(s.pending) do for k in pairs(it) do truthy(known[k], "pending." .. k) end end
+	runUntil(s, w, 3)
+	s = zones.load(savedCopy(s))
+	w.run(s, 60)
+	eq(#w.sends, 13); eq(patrol.counts(s).pending, 0)
+	truthy(not w.byId(late.entity))
+	-- a state from before the button, with and without buildings waiting
+	for _, waiting in ipairs({ false, true }) do
+		local o, v = zones.newState(), townWorld()
+		drawn(o, v, "R", 0, 0, 200, 200)
+		if waiting then
+			v.add(50, 50, "C", v.now); v.refuse = true
+			v.run(o, 3)
+			truthy(patrol.counts(o).pending > 0)
+		end
+		local old = savedCopy(o)
+		local l = zones.load(savedCopy(o))
+		eq(l.version, old.version)
+		eq(game.encode(l.zones), game.encode(old.zones)); eq(game.encode(l.pending), game.encode(old.pending))
+	end
+end)
+
+test("replace: a no-building zone, a missing id, a broken param or list are refused and change nothing (G7, G8)", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000)
+	w.add(450, 50, "R", 48000)
+	local z = drawn(s, w, "C", 0, 0, 200, 200)
+	local n = game.handle(s, E.addDrawn, { use = "N", poly = box(400, 0, 600, 200) }, w)
+	local before = savedCopy(s)
+	local skip = { last = true, stats = true }
+	for _, c in ipairs({ { { id = n.id }, "bad_use" }, { { id = 99 }, "no_zone" }, { {}, "no_zone" }, { { id = {} }, "no_zone" },
+		{ { id = "x" }, "no_zone" }, { false, "no_zone" }, { { id = z.id }, "unreadable" } }) do
+		if c[2] == "unreadable" then w.inCircle = function() return {}, false end end
+		local last = game.handle(s, E.replace, c[1], w)
+		eq(last.ok, false); eq(last.why, c[2])
+		sameBut(before, s, skip)
+	end
+	local v = savedCopy(s)
+	zones.find(v, z.id).parcels = {}
+	eq(game.handle(v, E.replace, { id = z.id }, w).why, "no_zone")
+end)
+
+test("replace: the read-out tells how many wait by zone, and the last answer (20.2 12)", function()
+	local s, w = zones.newState(), townWorld()
+	w.add(50, 50, "R", 48000); w.add(60, 50, "R", 48000)
+	w.add(1050, 50, "R", 48000)
+	local a = drawn(s, w, "C", 0, 0, 200, 200)
+	local b = drawn(s, w, "C", 1000, 0, 1200, 200)
+	eq(#game.watchView(s).waiting, 0)
+	game.handle(s, E.replace, { id = b.id }, w)
+	game.handle(s, E.replace, { id = a.id }, w)
+	local v = game.dumpView(s)
+	eq(game.encode(v.watch.waiting), game.encode({ { zone = a.id, n = 2 }, { zone = b.id, n = 1 } }))
+	eq(v.last.op, "replace"); eq(v.last.count, 2)
 end)
 
 test("patrol: sites there when a zone is drawn, moved or migrated go, also begun before the last look", function()
@@ -6487,6 +6766,51 @@ test("controller.setUse: one event for the zone given, the selection kept; the t
 	eq(ctl.useOf(ctl.zone(c, nId)), "N"); eq(ctl.useOf(nil), nil)
 end)
 
+test("controller.replace: one event for the zone given; an N zone and no zone send none", function()
+	local c, _, _, nId = ctlWithZones()
+	ctl.select(c, 1)
+	local n = c.sent
+	local ev = ctl.replace(c, 1)
+	eq(ev.name, E.replace); eq(ev.param.id, 1); eq(c.sent, n + 1); eq(c.selected, 1)
+	eq(ctl.replace(c, nId), nil); eq(c.why, "bad_use")
+	eq(ctl.replace(c, 99), nil); eq(c.why, "no_zone"); eq(c.sent, n + 1)
+end)
+
+test("controller.replacedText: the answer for the zone pressed, also with 0 buildings, gone with the next action", function()
+	local c, s, w, nId = ctlWithZones()
+	local function press(last)
+		ctl.select(c, 1)
+		ctl.wait(c, 7); last.seq = 7
+		return ctl.receive(c, last)
+	end
+	local function done(count, kept, unread, id)
+		return { ok = true, op = "replace", id = id or 1, count = count, kept = kept, unread = unread }
+	end
+	for _, t in ipairs({ { done(12, 0, 0), "EZ_REPLACED", 12 }, { done(2, 1, 3), "EZ_REPLACED", 2 },
+			{ done(0, 0, 0), "EZ_REPLACED_NONE" }, { done(0, 2, 0), "EZ_REPLACED_KEPT" },
+			{ done(0, 1, 3), "EZ_REPLACED_UNREAD", 3 } }) do
+		eq(press(t[1]), true)
+		local key, vals = ctl.replacedText(c, 1)
+		eq(key, t[2]); eq(vals.n, t[3])
+		eq(ctl.replacedText(c, 2), nil, "of the zone pressed alone")
+	end
+	-- another operation's answer, a refusal, and another zone's answer give none
+	press({ ok = true, op = "setUse", id = 1 }); eq(ctl.replacedText(c, 1), nil)
+	press({ ok = false, why = "unreadable" }); eq(ctl.replacedText(c, 1), nil)
+	eq(c.why, "unreadable"); eq(ctl.whyKey(c.why), "EZ_WHY_OTHER")
+	press(done(4, 0, 0, 2)); eq(ctl.replacedText(c, 1), nil); eq(ctl.replacedText(c, 2), nil)
+	-- an older answer is not taken
+	ctl.select(c, 1); ctl.wait(c, 9)
+	local old = done(4, 0, 0); old.seq = 7
+	ctl.receive(c, old); eq(ctl.replacedText(c, 1), nil)
+	-- gone with the next event sent, another selection, none, and a load
+	press(done(3, 0, 0)); ctl.replace(c, 1); eq(ctl.replacedText(c, 1), nil)
+	press(done(3, 0, 0)); ctl.select(c, nId); ctl.select(c, 1); eq(ctl.replacedText(c, 1), nil)
+	press(done(3, 0, 0)); ctl.deselect(c); ctl.select(c, 1); eq(ctl.replacedText(c, 1), nil)
+	press(done(3, 0, 0)); ctl.forget(c); eq(ctl.replacedText(c, 1), nil)
+	press(done(3, 0, 0)); ctl.setZones(c, {}); ctl.setZones(c, s.zones); eq(ctl.replacedText(c, 1), nil)
+end)
+
 test("controller: the size click sends add once and leaves; right and back cancel; one press cancels once", function()
 	local w = fakeWorld()
 	local c = ctl.new(readersOf(w))
@@ -7765,6 +8089,7 @@ test("strings: every key the window shows is in every language, with its fields;
 	local text = stringsText()
 	local keys = { ctl.WHY_OTHER, ctl.WHY_TOWN_ANON, "EZ_CLEAR", "EZ_CLEAR_ONLY_N", "EZ_ZONE_TITLE", "EZ_USE_N",
 		"EZ_WAITING", "EZ_SIZE", "EZ_ADD", "EZ_ADD_AUTO", "EZ_SNAP", "EZ_SNAP_ONLY_POINTS", "EZ_REMOVE",
+		"EZ_REPLACE", "EZ_REPLACE_TIP", "EZ_REPLACED", "EZ_REPLACED_NONE", "EZ_REPLACED_KEPT", "EZ_REPLACED_UNREAD",
 		"EZ_AUTO_CANCEL", "EZ_SHAPE_RECT", "EZ_SHAPE_POLY", "EZ_USE_R", "EZ_USE_C", "EZ_USE_I" }
 	for _, t in ipairs({ ctl.WHY, ctl.HINT, ctl.USE }) do
 		for _, k in pairs(t) do keys[#keys + 1] = k end
@@ -7774,7 +8099,8 @@ test("strings: every key the window shows is in every language, with its fields;
 		eq(n, LANGUAGES, k .. " in every language")
 	end
 	for _, f in ipairs({ { "EZ_WHY_TOWN_HAS_ZONE", "{town}" }, { "EZ_WAITING", "{n}" }, { "EZ_SIZE", "{r}" },
-			{ "EZ_ZONE_TITLE", "{id}" } }) do
+			{ "EZ_ZONE_TITLE", "{id}" },
+			{ "EZ_REPLACED", "{n}" }, { "EZ_REPLACED_UNREAD", "{n}" } }) do
 		local _, n = text:gsub('"' .. f[1] .. '": "[^"]*' .. f[2]:gsub("[{}]", "%%%0"), "")
 		eq(n, LANGUAGES, f[1] .. " has " .. f[2] .. " in every language")
 	end
@@ -7800,8 +8126,9 @@ test("strings: every key the window shows is in every language, with its fields;
 		eq(text:find(w, 1, true), nil, w)
 	end
 	-- the UI words of the project: no 足す or 置く in the texts (配置 of
-	-- 自動配置 is a noun, not 置く, and would match 置か in 自動配置か)
-	local plain = text:gsub("配置", "")
+	-- 自動配置 is a noun, not 置く, and would match 置か in 自動配置か;
+	-- 置き換える is a word of its own, the button's name)
+	local plain = text:gsub("配置", ""):gsub("置き換え", "")
 	for _, w in ipairs({ "足す", "足し", "足さ", "置く", "置き", "置い", "置か", "置け" }) do
 		eq(plain:find(w, 1, true), nil, w)
 	end
@@ -7973,7 +8300,7 @@ test("proto: check takes the ops, fills reach, refuses typos and bad points", fu
 	eq(proto.check("zoneUse", { use = "C" }).use, "C")
 	for _, u in ipairs({ "N", "", 1 }) do eq((proto.check("zoneUse", { use = u })), nil) end
 	eq((proto.check("zoneUse", {})), nil)
-	truthy(proto.check("zoneClose")); truthy(proto.check("zoneDelete")); eq(proto.check("zoneClose").p, nil)
+	truthy(proto.check("zoneClose")); truthy(proto.check("zoneDelete")); truthy(proto.check("zoneReplace")); eq(proto.check("zoneClose").p, nil)
 	eq(proto.check("zoneBack").both, nil); eq(proto.check("zoneBack", { both = true }).both, true)
 	eq(proto.check("zoneBack", { both = false }).both, false); eq(proto.check("zoneBack", { both = 1 }), nil)
 	eq(proto.check("zoneStaleClose", { serial = "2" }).serial, 2)

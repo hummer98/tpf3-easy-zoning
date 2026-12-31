@@ -52,6 +52,7 @@ state.watch（撤去する建物の見回り。町の建物は町ごとに 24 �
 | `why` | 円を使っている（`e2e.watch` で town を選んでいるときは、町を読めていない）理由: no_time（gameTime が読めない）・no_map（町の建物の一覧が読めないか空）・no_built（建物があるのに timeBuilt が 1 つも読めない町がある）・no_town（区域のまわりの建物の町が 1 つも読めない）・chosen（`e2e.watch` で選んだ） |
 | `retry` | 円から町ごとに戻るのを次に試す s.t（1 分ごと） |
 | `chosen`・`shift` | `e2e.watch` で選んだやり方（ふつうは auto）と、番からのずらし（ms、ふつうは 0） |
+| `waiting` | 撤去待ちの件数を区域ごとに `[{zone, n}]`（載せた区域の id。見回りが載せたものも入る）。空なら待ちは無い |
 | `last` | 最後に町を見た 1 回: `{t, ms, towns（見た町の数）, buildings（timeBuilt を読んだ建物の数）, begun（前回の時刻より後の着工の数。区域の外も入る）}` |
 | `towns[{town, phase, seen, next}]` | 見る町（区域の中か 200 m 以内に建物がある町）ごとの、番（timeBuilt ÷ 24,000 の余り、ms。分からなければ無し）・前回見た時刻・次に見る時刻（gameTime の ms） |
 | `pending`・`slow` | 撤去を待つ建物の数と、そのうち 2 分おきにしか試さなくなったもの（5 回送っても残る、30 回読めない・送れない）の数。撤去を送ったあとも、消えたのを見るまで（約 10 秒）は残る |
@@ -109,6 +110,7 @@ state.last（イベントごとに上書き。e2e の命令は自分の seq が 
 | `e2e.addDrawn` | `{use, poly:[[x,y],...], clear?, shape?}` | 手で描いた区域を、GUI を通さずに送る（use は R・C・I・N、shape は rect・poly、clear は N だけ）。形の判定はゲームスクリプトの game.addDrawn。state の zones の要約に `hand`（rect・poly）、`last.n`（通ったときの点の数）。手描きの R・C・I は kind = auto で node・town・radius が無い |
 | `e2e.remove` | `{id}` | 区域を消す |
 | `e2e.setUse` | `{id, use}` | 区域の種類を変える（use は R・C・I）。画面の種類のボタンと同じイベント `hummer_easy_zoning.setUse`。通ると `last` は ok・id・use、同じ種類なら `same: true` も付いて何も変わらない。無い id は `why="no_zone"`、N の区域・N やほかの use は `why="bad_use"`。変えた区域は state の zones の要約に `useSet: true` |
+| `e2e.replace` | `{id}` | 区域の種類に合わない建物を、完成済みも含めて撤去待ちに載せる。画面の「いま置き換える」と同じイベント `hummer_easy_zoning.replace`。通ると `last` = `{ok, op="replace", id, count（載せた棟数。すでに載っていたものを含む）, kept（外観保存で残した棟数）, unread（用途の読めない・読み取れない棟数）, t, seq}`。無い id は `why="no_zone"`、N の区域は `why="bad_use"`、円の一覧が読めないときは `why="unreadable"`。残りの件数は state の `watch.waiting` |
 | `e2e.move` | `{id, i, p:[x,y], snap}` | 点 i を p へ（snap は true/false、初期 false） |
 | `e2e.addPoint` | `{id, i, j?, p:[x,y], snap}` | 点 i と次の点（j を書けば点 j）の間の辺に点を追加 |
 | `e2e.delPoint` | `{id, i}` | 点 i を削除 |
@@ -145,6 +147,7 @@ state.last（イベントごとに上書き。e2e の命令は自分の seq が 
 | `ui.zoneBack` | `{both: true|false}`（省けば false）。区域のウィンドウの中の Esc（IA_MENU_BACK）と同じ道（controller.back）。`both: true` は、同じ 1 回の Esc が EZ ウィンドウの back にも届いた場合で、続けて同じ S.step で EZ の back を通す（畳みで取られ、EZ は開いたまま） |
 | `ui.zoneDelete` | なし。区域のウィンドウの「削除」の onClick と同じ道。答えに送ったイベント（`event`・`param`・`sent`）が付く |
 | `ui.zoneUse` | `{use: "R"|"C"|"I"}`。区域のウィンドウの種類のボタンの onClick と同じ道。答えに送ったイベント（`event`・`param`・`sent`）が付く。建設禁止の区域では「this zone's type cannot be changed」、ウィンドウが閉じていれば「no zone window」で断る |
+| `ui.zoneReplace` | なし。区域のウィンドウの「いま置き換える」の onClick と同じ道。答えに送ったイベント（`event`・`param`・`sent`）が付く。建設禁止の区域では「this zone has no Replace now」、ウィンドウが閉じていれば「no zone window」で断る。結果の行は `ui` の `zoneWindow.result`（出ている文の鍵。EZ_REPLACED など）、棟数は `replaced`（`{id, count, kept, unread}`）、ボタンの有無は `zoneWindow.canReplace` |
 | `ui.zoneStaleClose` | `{serial}`。前に開いていたウィンドウ（その serial）の onClose を、遅れて呼んだのと同じ道。serial が今のウィンドウと違えば何もしない。同じなら ✕ と同じ道（serial を見るのはこの入口だけ。✕ そのものは S.zw.open といま見えている区域で決める。ただし、閉じてすぐ開き直したときは、前の ✕ の遅れた知らせを 30 step の間だけ無視する） |
 | `ui.mouse` | `{type: "Moved"|"Pressed"|"Released"|"Clicked"|"DoubleClicked", x, y, button?}`（x・y は画面の px で、`ui` の aim の mouse・at・edge.px と同じ座標。`frame` の絵の px と同じかは未確認。button は 0 = 左（初期）・1・2 = 右）。ゲームが呼ぶのと同じマウスの処理を通すので、角と線の当たりを画面の px で測る（`ui.click`・`ui.double` は世界の座標で、px の判定を通らない）。答えの `consumed` は、処理が返した値（true = ゲームに渡さない）。イベントは処理の中で送るので `event`・`sent` は付かない。ダブルクリックは Pressed・Released・Clicked・Pressed・DoubleClicked・Released・Clicked の順に 7 回。命令ごとに印を全部描き直すので、時間の計測には使わない |
 | `ui.migrate` | `{answer: "add"|"skip"}`。移行ダイアログのボタンと同じ道（onClose → onClick）。ウィンドウが閉じていても通る。ダイアログが出ていなければ「no migrate dialog」で断られる |

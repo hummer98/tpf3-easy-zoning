@@ -15,8 +15,10 @@ buildings in no-build zones and buildings of the wrong use are not removed;
 let time run and they are.
 
 **Can I change a zone's type?** Yes, between residential, commercial and
-industrial: click the zone and pick the type in its window. To change to or
-from a No building zone, delete the zone and draw a new one.
+industrial: click the zone and pick the type in its window. Finished
+buildings stay; "Replace now" in the same window removes those that do not
+fit the new type. To change to or from a No building zone, delete the zone
+and draw a new one.
 
 **Can I add it to a game I am already playing?** Yes.
 
@@ -45,7 +47,12 @@ from a No building zone, delete the zone and draw a new one.
   building, and "Drag" (a rectangle) or "Click points" (a polygon: click
   the corners, then the first corner again or double-click to close).
 - **Edit a zone:** click it. Its window has "Remove" and, for an R, C or I
-  zone, buttons to change its type between the three. Drag a
+  zone, buttons to change its type between the three, and "Replace now":
+  it removes the buildings in the zone that do not fit its type, finished
+  ones included. They cannot be brought back. Buildings that fit a zone
+  overlapping it, finished buildings where an N zone overlaps it, and
+  finished buildings under Historic Preservation when you press it stay. Up
+  to 4 buildings a second go, only while time is running. Drag a
   point to move it, right-click a point to delete it. Near an edge, a mark
   shows where a double-click adds a point; the point goes on the edge.
   Snapping to junctions and roads, for a point you drag or a corner you
@@ -62,7 +69,7 @@ from a No building zone, delete the zone and draw a new one.
   seconds of game time, so a building may be finished before it goes; where
   a town grows into a zone far from it, it can take some minutes. Finished
   buildings from before the zone was made (or last changed) stay until the
-  town rebuilds them. When
+  town rebuilds them or you press "Replace now". When
   drawing an N zone you can also choose to remove the lots in it, finished
   buildings on them included (off by default): the streets along it are
   rebuilt without lots, each in its turn when no vehicle is on it. Tram
@@ -151,7 +158,7 @@ the game's staging area for the in-game upload. Versions and releases:
 
 **撤去されません。壊れていますか？** 撤去は時間が進んでいる間だけ動き、30 秒ほどかかることがあります。一時停止中は、建設禁止の区域の建物も、用途に合わない建物も撤去されません。時間を進めると撤去されます。
 
-**区域の種類を変えられますか？** 住宅・商業・工業の間は変えられます。区域をクリックして、区域のウィンドウで種類を選んでください。建設禁止に変えるとき・建設禁止から変えるときは、区域を削除して、描き直してください。
+**区域の種類を変えられますか？** 住宅・商業・工業の間は変えられます。区域をクリックして、区域のウィンドウで種類を選んでください。完成済みの建物は残ります。同じウィンドウの「いま置き換える」で、新しい種類に合わない建物を撤去できます。建設禁止に変えるとき・建設禁止から変えるときは、区域を削除して、描き直してください。
 
 **遊んでいる途中のゲームに入れられますか？** 入れられます。
 
@@ -160,8 +167,8 @@ the game's staging area for the in-game upload. Versions and releases:
 - **開き方:** Easy Zoning のボタン（町の建物の絵）は、画面の左上、データレイヤーのボタンの右にあります。ウィンドウが開いている間は、地図が町レイヤーに切り替わり、区域の色が出ます。閉じると、前に見ていた表示に戻ります。
 - **自動配置:** 「自動配置」を押し、クリックで中心を決め（35 m 以内に交差点があれば、交差点が中心になります）、カーソルを動かして四角の大きさ（中心から辺まで 100〜2000 m、50 m 刻み）を決めて、もう一度クリックします。800 m を超える大きさでは、カーソルを止めるとプレビューが更新されます。交差点が中心のときは、四角の向きが、交差点から出る道路のうち最初の区間がいちばん長いものにそろい、道路に沿って 4 つに分けます。ほかの所では、クリックした場所を中心に、まっすぐな十字で 4 つに分けます。十字の向きは、35 m 以内のいちばん近い道路にそろいます。この場合、区域の境界が、建物や区画の途中を横切ることがあります。今ある建物の分布から、エリアを自動的に設定します。4 つの割合は、商業 1・工業 1・住宅 2 です。大きさを決めている間は、Ctrl で区分けを 90 度回転し、Shift で商業と工業を入れ替えられます。自動配置は町に 1 つで、四角の中に商業か工業の建物が無いときは作らず、理由をウィンドウに出します。右クリックか Esc で取り消します。
 - **自分で描く:** 住宅・商業・工業・建設禁止のどれかと、「ドラッグで指定」（矩形）か「ポイントで指定」（多角形。角を順にクリックし、最初の角をもう一度クリックするかダブルクリックで閉じます）を選びます。
-- **区域の編集:** 区域をクリックすると、区域のウィンドウに種類と「削除」が出ます。住宅・商業・工業の区域は、種類のボタンで、この 3 つの間で種類を変えられます。点のドラッグで移動、点の右クリックで削除ができます。辺の近くにマウスを置くと印が出て、ダブルクリックでその位置に点を追加できます（点は辺の上に付きます）。点を動かすときと、ポイントで描くときの、交差点・道路へのスナップは入・切できます。
-- **区域の働き:** 住宅・商業・工業の区域では、区域を作ったあとに建ち始めた、用途に合わない建物を撤去します。建設禁止の区域では、建ち始めた建物をすべて撤去します。どちらも、区域を描いたときに工事中だった建物を含みます。住宅・商業・工業の区域が重なった所では、描いた順に関係なく、重なっている区域のどの用途の建物も残ります。住宅と商業を重ねると、両方が建つ街区になります。上に描いて「ここだけ工業」にはできないので、下の区域の形を直してください。今あるセーブで重ねている所も同じ動きになります。建設禁止の区域は、重なっていても必ず優先されます。町ごとに、ゲームの時間で約 24 秒に 1 回調べるので、建ち終わってから撤去されることもあります。離れた町が区域まで伸びてきたときは、数分かかることがあります。区域を作る前（区域の形や種類を変えたときは、変える前）に完成していた建物は、町が建て替えるまで残ります。建設禁止の区域を描くときに、区域の中の区画を、建ち終わった建物ごと消すことも選べます（初期設定は切）。面する道路を、車両がいないときに 1 本ずつ、区画なしで作り直します。トラムの線路は消しません。
+- **区域の編集:** 区域をクリックすると、区域のウィンドウに種類と「削除」が出ます。住宅・商業・工業の区域は、種類のボタンで、この 3 つの間で種類を変えられます。「いま置き換える」を押すと、区域の種類に合わない建物を、完成済みのものも含めて撤去します。元には戻せません。重なっている区域の種類に合う建物、建設禁止の区域と重なる所の完成済みの建物、押した時に外観保存が付いている完成済みの建物は残ります。撤去は 1 秒に 4 棟までで、時間が進んでいる間だけ動きます。点のドラッグで移動、点の右クリックで削除ができます。辺の近くにマウスを置くと印が出て、ダブルクリックでその位置に点を追加できます（点は辺の上に付きます）。点を動かすときと、ポイントで描くときの、交差点・道路へのスナップは入・切できます。
+- **区域の働き:** 住宅・商業・工業の区域では、区域を作ったあとに建ち始めた、用途に合わない建物を撤去します。建設禁止の区域では、建ち始めた建物をすべて撤去します。どちらも、区域を描いたときに工事中だった建物を含みます。住宅・商業・工業の区域が重なった所では、描いた順に関係なく、重なっている区域のどの用途の建物も残ります。住宅と商業を重ねると、両方が建つ街区になります。上に描いて「ここだけ工業」にはできないので、下の区域の形を直してください。今あるセーブで重ねている所も同じ動きになります。建設禁止の区域は、重なっていても必ず優先されます。町ごとに、ゲームの時間で約 24 秒に 1 回調べるので、建ち終わってから撤去されることもあります。離れた町が区域まで伸びてきたときは、数分かかることがあります。区域を作る前（区域の形や種類を変えたときは、変える前）に完成していた建物は、町が建て替えるか、「いま置き換える」を押すまで残ります。建設禁止の区域を描くときに、区域の中の区画を、建ち終わった建物ごと消すことも選べます（初期設定は切）。面する道路を、車両がいないときに 1 本ずつ、区画なしで作り直します。トラムの線路は消しません。
 - **Town Zoning・Smart Zoning からの移行:** それらの MOD の区域があるゲームで Easy Zoning が初めて動いたときに、Easy Zoning の区域として追加するかを 1 回だけ聞きます。追加のあとは、元の MOD を外してください。
 
 ### 互換性

@@ -37,13 +37,14 @@ I owe a lot to [Town Zoning](https://mod.io/g/transportfever3/m/town-zoning) and
 
 **Draw zones yourself:** pick Residential, Commercial, Industrial or No building, and a way to draw: "Drag" (a rectangle; the initial setting) or "Click points" (a polygon: click the corners in order, then the first corner again or double-click to close; right-click undoes the last corner; up to 64 corners).
 
-**Edit a zone:** click a zone to select it. Its window shows its type and a "Remove" button. For a residential, commercial or industrial zone, the type buttons change it between the three. Drag a point to move it, right-click a point to delete it. Near an edge, a mark shows where a double-click adds a point; the point goes on the edge. Snapping to junctions and roads (35 m), for a point you drag or a corner you click when drawing, can be turned on or off. Right-click, Esc or closing the window ends the selection. Zones smaller than 10 x 10 m and zones whose edges cross are refused.
+**Edit a zone:** click a zone to select it. Its window shows its type and a "Remove" button. For a residential, commercial or industrial zone, the type buttons change it between the three, and "Replace now" removes the buildings in the zone that do not fit its type, finished ones included. They cannot be brought back. Drag a point to move it, right-click a point to delete it. Near an edge, a mark shows where a double-click adds a point; the point goes on the edge. Snapping to junctions and roads (35 m), for a point you drag or a corner you click when drawing, can be turned on or off. Right-click, Esc or closing the window ends the selection. Zones smaller than 10 x 10 m and zones whose edges cross are refused.
 
 **What the zones do:**
 
 - In R, C and I zones, buildings of the wrong use built after the zone was made are removed, finished ones too.
 - In an N zone, all buildings built after the zone was made are removed, finished ones too.
-- This includes buildings under construction when you draw the zone. Finished buildings from before the zone was made, or last changed, stay until the town rebuilds them.
+- This includes buildings under construction when you draw the zone. Finished buildings from before the zone was made, or last changed, stay until the town rebuilds them or you press "Replace now".
+- "Replace now" leaves buildings that fit a zone overlapping it, finished buildings where an N zone overlaps it, and finished buildings under Historic Preservation when you press it. Up to 4 buildings a second go, only while time is running.
 - Where R, C and I zones overlap, each of their uses may stay, whichever zone was drawn last. Draw R and C over each other for a mixed quarter. A zone drawn on top does not make that spot, say, industrial only: change the shape of the zone below instead. Overlaps in a game you already have work the same way.
 - An N zone always wins over the zones it overlaps.
 - When you draw an N zone you can also choose to remove the lots in it, finished buildings on them included (off by default): the streets along it are rebuilt without lots. Streets with vehicles on them wait their turn, and the window shows how many streets are waiting. Tram tracks are never removed.
@@ -56,7 +57,7 @@ The first time Easy Zoning runs in a game that has zones of those mods, it asks 
 
 **Nothing is removed. Is it broken?** Removal happens only while time is running, and can take about half a minute. While the game is paused, buildings in no-build zones and buildings of the wrong use are not removed; let time run and they are.
 
-**Can I change a zone's type?** Yes, between residential, commercial and industrial: click the zone and pick the type in its window. To change to or from a No building zone, delete the zone and draw a new one.
+**Can I change a zone's type?** Yes, between residential, commercial and industrial: click the zone and pick the type in its window. Finished buildings stay; "Replace now" in the same window removes those that do not fit the new type. To change to or from a No building zone, delete the zone and draw a new one.
 
 **Can I add it to a game I am already playing?** Yes.
 
@@ -97,13 +98,14 @@ License: MIT. Source code: https://github.com/hummer98/tpf3-easy-zoning
 
 **自分で描く：** 住宅・商業・工業・建設禁止のどれかと、描き方を選びます。「ドラッグで指定」（矩形。初期設定）か「ポイントで指定」（多角形。角を順にクリックし、最初の角をもう一度クリックするかダブルクリックで閉じます。右クリックで 1 つ戻ります。角は 64 個まで）。
 
-**区域の編集：** 区域をクリックすると選ばれ、区域のウィンドウに種類と「削除」のボタンが出ます。住宅・商業・工業の区域は、種類のボタンで、この 3 つの間で種類を変えられます。点のドラッグで移動、点の右クリックで削除ができます。辺の近くにマウスを置くと印が出て、ダブルクリックでその位置に点を追加できます（点は辺の上に付きます）。点を動かすときと、ポイントで描くときの、交差点・道路へのスナップ（35 m）は入・切できます。右クリック・Esc・ウィンドウを閉じると選択が外れます。10 m × 10 m より小さい区域と、辺が交差する区域は作れません。
+**区域の編集：** 区域をクリックすると選ばれ、区域のウィンドウに種類と「削除」のボタンが出ます。住宅・商業・工業の区域は、種類のボタンで、この 3 つの間で種類を変えられます。「いま置き換える」を押すと、区域の種類に合わない建物を、完成済みのものも含めて撤去します。元には戻せません。点のドラッグで移動、点の右クリックで削除ができます。辺の近くにマウスを置くと印が出て、ダブルクリックでその位置に点を追加できます（点は辺の上に付きます）。点を動かすときと、ポイントで描くときの、交差点・道路へのスナップ（35 m）は入・切できます。右クリック・Esc・ウィンドウを閉じると選択が外れます。10 m × 10 m より小さい区域と、辺が交差する区域は作れません。
 
 **区域の働き：**
 
 - 住宅・商業・工業の区域では、区域を作った後に建った、用途に合わない建物を撤去します。完成した建物も撤去します。
 - 建設禁止の区域では、区域を作った後に建った建物をすべて撤去します。完成した建物も撤去します。
-- 区域を描いたときに工事中だった建物も対象です。区域を作る前（形や種類を変えたときは、変える前）に完成していた建物は、町が建て替えるまで残ります。
+- 区域を描いたときに工事中だった建物も対象です。区域を作る前（形や種類を変えたときは、変える前）に完成していた建物は、町が建て替えるか、「いま置き換える」を押すまで残ります。
+- 「いま置き換える」を押しても、重なっている区域の種類に合う建物、建設禁止の区域と重なる所の完成済みの建物、押した時に外観保存が付いている完成済みの建物は残ります。撤去は 1 秒に 4 棟までで、時間が進んでいる間だけ動きます。
 - 住宅・商業・工業の区域が重なった所では、描いた順に関係なく、重なっている区域のどの用途の建物も残ります。住宅と商業を重ねると、両方が建つ街区になります。上に描いて「ここだけ工業」にはできないので、下の区域の形を直してください。今あるセーブで重ねている所も同じ動きになります。
 - 建設禁止の区域は、ほかの区域と重なっていても必ず優先されます。
 - 建設禁止の区域を描くときに、区域の中の区画を、建ち終わった建物ごと消すことも選べます（初期設定は切）。面する道路を区画なしで作り直します。車両が上にいる道路は順番を待ち、ウィンドウに作り直し待ちの本数が出ます。トラムの線路は消しません。
@@ -116,7 +118,7 @@ License: MIT. Source code: https://github.com/hummer98/tpf3-easy-zoning
 
 **撤去されません。壊れていますか？** 撤去は時間が進んでいる間だけ動き、30 秒ほどかかることがあります。一時停止中は、建設禁止の区域の建物も、用途に合わない建物も撤去されません。時間を進めると撤去されます。
 
-**区域の種類を変えられますか？** 住宅・商業・工業の間は変えられます。区域をクリックして、区域のウィンドウで種類を選んでください。建設禁止に変えるとき・建設禁止から変えるときは、区域を削除して、描き直してください。
+**区域の種類を変えられますか？** 住宅・商業・工業の間は変えられます。区域をクリックして、区域のウィンドウで種類を選んでください。完成済みの建物は残ります。同じウィンドウの「いま置き換える」で、新しい種類に合わない建物を撤去できます。建設禁止に変えるとき・建設禁止から変えるときは、区域を削除して、描き直してください。
 
 **遊んでいる途中のゲームに入れられますか？** 入れられます。
 

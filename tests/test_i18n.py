@@ -35,7 +35,7 @@ USES = ("EZ_USE_R", "EZ_USE_C", "EZ_USE_I", "EZ_USE_N")
 HINTS = ("EZ_HINT_IDLE", "EZ_HINT_PICK", "EZ_HINT_SIZE", "EZ_HINT_RECT",
          "EZ_HINT_POLY", "EZ_HINT_EDIT")
 TIPS = ("EZ_SNAP", "EZ_SNAP_ONLY_POINTS", "EZ_CLEAR", "EZ_CLEAR_ONLY_N",
-        "EZ_TITLE", "EZ_TIP_ROTATE", "EZ_TIP_SWAP")
+        "EZ_TITLE", "EZ_REPLACE_TIP", "EZ_TIP_ROTATE", "EZ_TIP_SWAP")
 # font_scaling.css.lua: font-scale-body and -annotation, by the text size
 BODY = {"small": 14, "medium": 17, "large": 19}
 ANNOTATION = {"small": 12, "medium": 15, "large": 17}
@@ -285,10 +285,17 @@ class WidthTest(unittest.TestCase):
             row = sum(PAD + SWATCH + self.m.width(lang, self.s[lang][key], px)
                       for key in USES[:3])
             self.fits(row + 2 * GAP, room, (lang, font, "types"))
-            for key in ("EZ_USE_N", "EZ_REMOVE"):
+            for key in ("EZ_USE_N", "EZ_REMOVE", "EZ_REPLACE"):
                 self.fits(64 + GAP + PAD
                           + self.m.width(lang, self.s[lang][key], px),
                           room, (lang, font, key))
+            # the answer's line: a TextView without a width of its own, so
+            # each of its lines is to fit as it stands
+            for key in ("EZ_REPLACED", "EZ_REPLACED_NONE",
+                        "EZ_REPLACED_KEPT", "EZ_REPLACED_UNREAD"):
+                for line in fill(self.s[lang][key]).split("\n"):
+                    self.fits(self.m.width(lang, line, px), room,
+                              (lang, font, key, line))
 
     def test_the_hints_height(self):
         for lang, font, px in self.each():

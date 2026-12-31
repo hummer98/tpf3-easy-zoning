@@ -166,11 +166,13 @@ function controller.new(read)
 		cancelAt = nil, -- the step of the last cancel (the right/back fold)
 		waitSeq = nil,  -- the seq of the event whose answer is awaited
 		kept = nil,     -- { why, town }: the game's last refusal, kept over a close
+		replaced = nil, -- { id, count, kept, unread }: the answer to "Replace now", until the next action
 	}
 end
 
 local function event(c, name, param)
 	c.sent = c.sent + 1
+	c.replaced = nil
 	return { name = name, param = param }
 end
 
@@ -203,7 +205,7 @@ function controller.setZones(c, list)
 	c.zones = type(list) == "table" and list or {}
 	if c.selected ~= nil and not controller.zone(c, c.selected) then
 		-- the zone went away (removed by the probe or another window)
-		c.selected, c.drag = nil, nil
+		c.selected, c.drag, c.replaced = nil, nil, nil
 		if c.mode == "edit" then c.mode = "idle" end
 	end
 end
@@ -296,7 +298,7 @@ function controller.setMode(c, mode)
 	c.draft, c.mouse = nil, nil
 	-- a mode button moves past the game's refusal: it is not brought back
 	-- by a later close and reopen (close keeps it over its own cancel)
-	c.kept = nil
+	c.kept, c.replaced = nil, nil
 	clearPick(c)
 	return c.mode
 end
@@ -322,7 +324,7 @@ end
 
 -- selects a zone for editing (a click on it, or the probe's ui.select)
 function controller.select(c, id)
-	c.drag, c.why, c.hover, c.kept = nil, nil, nil, nil
+	c.drag, c.why, c.hover, c.kept, c.replaced = nil, nil, nil, nil, nil
 	c.use, c.draft, c.mouse = nil, nil, nil
 	clearPick(c)
 	if not controller.zone(c, id) then
@@ -1151,6 +1153,11 @@ function controller.receive(c, last)
 	c.waitSeq = nil
 	controller.answer(c, last)
 	c.kept = c.why and { why = c.why, town = c.whyTown } or nil
+	-- only for the zone still shown: the selection may have gone on
+	if last.ok == true and last.op == "replace" and last.id ~= nil and last.id == c.selected then
+		c.replaced = { id = last.id, count = tonumber(last.count) or 0,
+			kept = tonumber(last.kept) or 0, unread = tonumber(last.unread) or 0 }
+	end
 	return true
 end
 
@@ -1176,7 +1183,7 @@ end
 -- on, but a refusal, or an awaited seq, from the game before means
 -- nothing in this one.
 function controller.forget(c)
-	c.waitSeq, c.kept = nil, nil
+	c.waitSeq, c.kept, c.replaced = nil, nil, nil
 end
 
 -- the name of a town through nameOf (the layer script's reader), or nil
@@ -1224,6 +1231,38 @@ function controller.setUse(c, id, use)
 	if same and c.waitSeq == nil then return nil end
 	c.why = nil
 	return event(c, game.EVENTS.setUse, { id = id, use = use })
+end
+
+-- "Replace now" for a zone: the event, nil when there is nothing to send
+-- (no such zone, an N zone, which has no use to replace by). The selection
+-- stays, so the same window shows the answer.
+function controller.replace(c, id)
+	local z = controller.zone(c, id)
+	if not z then
+		c.why = "no_zone"
+		return nil
+	end
+	if z.kind ~= "auto" then
+		c.why = "bad_use"
+		return nil
+	end
+	c.why = nil
+	return event(c, game.EVENTS.replace, { id = id })
+end
+
+-- What the zone's window says of its last "Replace now": text key and
+-- values, nil when there is no answer to show for it. 0 buildings has a line
+-- too, as nothing on the map would tell the press was taken; the buildings
+-- that could not be read are told only then.
+function controller.replacedText(c, id)
+	local r = c.replaced
+	if not r or r.id ~= id then return nil end
+	if r.count > 0 then return "EZ_REPLACED", { n = r.count } end
+	if r.unread > 0 then return "EZ_REPLACED_UNREAD", { n = r.unread } end
+	-- neither line says "none unsuited": some may stay for Historic
+	-- Preservation, an overlapping zone or a no-building zone
+	if r.kept > 0 then return "EZ_REPLACED_KEPT", {} end
+	return "EZ_REPLACED_NONE", {}
 end
 
 -- the use names the zone window shows
@@ -1379,6 +1418,7 @@ function controller.view(c)
 		use = c.use, shape = c.shape, draft = draft,
 		drag = c.drag and { i = c.drag.i, p = c.drag.p } or nil,
 		why = c.why, whyTown = c.whyTown, kept = c.kept and c.kept.why or nil, zones = type(c.zones) == "table" and #c.zones or 0, sent = c.sent,
+		replaced = c.replaced and { id = c.replaced.id, count = c.replaced.count, kept = c.replaced.kept, unread = c.replaced.unread } or nil,
 		preview = plainPreview(c.preview), rebuilt = c.rebuilt, option = c.option, tip = controller.tip(c),
 		hover = c.hover and { kind = c.hover.kind, id = c.hover.id, i = c.hover.i } or nil,
 	}

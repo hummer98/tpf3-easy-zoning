@@ -45,9 +45,10 @@ function data()
 	-- outside it the content 8 + 24 + 8 already reaches it. An icon lower
 	-- than 24 would give 40 only if minSize is inside
 	a("Button!hummer-easy-zoning-auto", { minSize = { 396, 24 } })
-	-- the zone window's Remove (zone_window.lua) as high as these, 8 below
-	-- the type row as the rows here. Its row is a bare horizontal
+	-- the zone window's Replace now and Remove (zone_window.lua) as high as these, 8 below
+	-- the row above as the rows here. Their row is a bare horizontal
 	-- BoxLayout, so the gap is the margin of its tallest part, the button
+	a("Button!hummer-easy-zoning-replace", { minSize = { -1, 24 }, margin = { 8, 0, 0, 0 } })
 	a("Button!hummer-easy-zoning-remove", { minSize = { -1, 24 }, margin = { 8, 0, 0, 0 } })
 	-- The gaps between the rows: 8, as vanilla's vertical rows' innerSpacing,
 	-- 4 under the heading and the size line, which belong to what follows

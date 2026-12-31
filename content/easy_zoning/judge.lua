@@ -1,7 +1,8 @@
 -- Whether one town building goes. Pure Lua; the
 -- same table shape as Smart Zoning's decide. Removed is a building still
 -- being built, or one begun after the zone was made (finished or not): what
--- stood there before stays, so a grown town is never torn down.
+-- stood there before stays, so a grown town is not torn down unless the
+-- player presses "Replace now" in a zone's window (patrol.replace).
 local geom = require "hummer_easy_zoning::/easy_zoning/geom.lua"
 
 local judge = {}

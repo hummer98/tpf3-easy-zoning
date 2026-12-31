@@ -43,6 +43,8 @@ proto.OPS = {
 	zoneClose = true, zoneBack = true, zoneDelete = true, zoneStaleClose = true,
 	-- its type buttons: use is R, C or I
 	zoneUse = true,
+	-- its Replace now
+	zoneReplace = true,
 	-- a mouse event by its pixel, measured on the screen as the player's own is
 	mouse = true,
 }
@@ -140,7 +142,8 @@ function proto.check(op, args)
 		end
 	elseif op ~= "open" and op ~= "close" and op ~= "view" and op ~= "confirm" and op ~= "cancel"
 		and op ~= "rotate" and op ~= "swap"
-		and op ~= "deselect" and op ~= "zoneClose" and op ~= "zoneDelete" then
+		and op ~= "deselect" and op ~= "zoneClose" and op ~= "zoneDelete"
+		and op ~= "zoneReplace" then
 		-- p as [x, y], or x and y (ui.pick {x, y})
 		a.p = point(args.p) or point({ args.x, args.y })
 		if not a.p then return nil, op .. " needs p as [x, y] or x and y (world metres)" end

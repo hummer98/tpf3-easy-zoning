@@ -31,6 +31,7 @@ game.EVENTS = {
 	delPoint = "hummer_easy_zoning.delPoint",
 	remove = "hummer_easy_zoning.remove",
 	setUse = "hummer_easy_zoning.setUse",
+	replace = "hummer_easy_zoning.replace",
 	dump = "hummer_easy_zoning.e2e.dump",
 	migrate = "hummer_easy_zoning.migrate",
 	watch = "hummer_easy_zoning.e2e.watch",
@@ -400,6 +401,24 @@ function game.setUse(s, param, w)
 	return last
 end
 
+-- "Replace now" in a zone's window. param: { id }. The buildings that do
+-- not fit the zone's type go, finished ones too (patrol.replace): this once,
+-- the zone itself is not changed. A no-building zone has its own way
+-- (its "clear now").
+function game.replace(s, param, w)
+	local z = zones.find(s, param.id)
+	local why = nil
+	if not z or (z.kind == "auto" and not zones.circleOfZone(z, 0)) then
+		why = "no_zone"
+	elseif z.kind ~= "auto" then
+		why = "bad_use"
+	end
+	local n = not why and patrol.replace(s, w, z, w.gameTime()) or nil
+	if not n then return zones.refuse(s, why or "unreadable", { op = "replace", id = tonumber(param.id) }) end
+	s.last = { ok = true, op = "replace", id = z.id, count = n.count, kept = n.kept, unread = n.unread, t = s.t }
+	return s.last
+end
+
 -- a one-line, plain view of a value for the log (keys sorted, depth 6)
 function game.encode(v, depth)
 	depth = depth or 0
@@ -472,6 +491,7 @@ end
 --   towns { { town, phase, seen, next } } (ms of game time)
 --   pending, slow, fresh: buildings waiting, those tried slowly, zones to
 --   be looked at
+--   waiting { { zone, n } }: of pending, those each zone lets go
 --   sums part -> { n, ms, max } over seconds; perSecond: ms of the whole
 --   watch a second of game time
 function game.watchView(s)
@@ -490,6 +510,7 @@ function game.watchView(s)
 	table.sort(v.towns, function(a, b) return tostring(a.town) < tostring(b.town) end)
 	local c = patrol.counts(s)
 	v.pending, v.slow = c.pending, c.slow
+	v.waiting = patrol.waiting(s)
 	v.fresh = type(s.fresh) == "table" and #s.fresh or 0
 	local sums = type(s.watchSum) == "table" and s.watchSum or nil
 	if sums then
@@ -533,6 +554,8 @@ function game.handle(s, name, param, w, log)
 		last = game.remove(s, param, w)
 	elseif name == E.setUse then
 		last = game.setUse(s, param, w)
+	elseif name == E.replace then
+		last = game.replace(s, param, w)
 	elseif name == E.migrate then
 		last = game.migrate(s, param)
 	elseif name == E.watch then

@@ -1494,6 +1494,11 @@ local function build()
 		if S.zw.params and S.zw.params.setUse then S.zw.params.setUse(use) end
 	end
 
+	-- "Replace now" the same way
+	local function zoneReplaceShown()
+		if S.zw.params and S.zw.params.replace then S.zw.params.replace() end
+	end
+
 	-- the types a zone can be changed to: not to or from no building,
 	-- which has no parcels to give a use (zones.setUse)
 	local function usesFor(typeKey)
@@ -1515,9 +1520,11 @@ local function build()
 		if not z then return closeZoneWindow() end
 		local id = z.id
 		local cls = zoneClass()
-		-- the same zone, type and place (or a failure for them): nothing,
+		local resultKey, resultVals = controller.replacedText(c, id)
+		local result = resultKey and controller.fill(T(resultKey), resultVals) or nil
+		-- the same zone, type, place and line (or a failure for them): nothing,
 		-- so a refresh does not open it again or log again
-		local sig = tostring(id) .. "|" .. typeKey .. "|" .. cls
+		local sig = tostring(id) .. "|" .. typeKey .. "|" .. cls .. "|" .. (result or "")
 		if sig == S.zw.sig then return end
 		S.zw.sig = sig
 		S.zw.serial = S.zw.serial + 1
@@ -1540,6 +1547,14 @@ local function build()
 				S.zw.used = ev and { name = ev.name, param = ev.param, sent = sent == true } or nil
 			end)()
 		end
+		-- the selection stays, for the answer's line in this window
+		local function replace()
+			clicked(function()
+				local ev = controller.replace(S.ctl, id)
+				local sent = send(ev)
+				S.zw.replaced = ev and { name = ev.name, param = ev.param, sent = sent == true } or nil
+			end)()
+		end
 		local params = {
 			title = controller.fill(T("EZ_ZONE_TITLE"), { id = id }),
 			typeText = T(typeKey), type = typeKey, cls = cls, serial = serial, zone = id,
@@ -1548,6 +1563,9 @@ local function build()
 			removeText = T("EZ_REMOVE"),
 			delete = clicked(remove), onDelete = zoneDeleteShown,
 			uses = uses, setUse = uses and setUse or nil, onUse = zoneUseShown,
+			-- for the zones with a use to replace by, as the type buttons
+			replaceText = uses and T("EZ_REPLACE") or nil, replaceTip = uses and T("EZ_REPLACE_TIP") or nil,
+			replace = uses and replace or nil, onReplace = zoneReplaceShown, result = uses and result or nil,
 			onClose = function() zoneCloseShown(gen) end,
 			onBack = zoneBack,
 		}
@@ -1572,7 +1590,10 @@ local function build()
 		return { open = S.zw.open == true, id = zone_window.KEY, zone = S.zw.zone, type = S.zw.type,
 			serial = S.zw.serial, cls = S.zw.cls, err = S.zw.err,
 			-- whether its type buttons show (not for no building)
-			canSetUse = S.zw.open == true and S.zw.params ~= nil and S.zw.params.uses ~= nil }
+			canSetUse = S.zw.open == true and S.zw.params ~= nil and S.zw.params.uses ~= nil,
+			-- whether "Replace now" shows, and the line of its answer
+			canReplace = S.zw.open == true and S.zw.params ~= nil and S.zw.params.replace ~= nil,
+			result = S.zw.open == true and S.zw.params ~= nil and S.zw.params.result or nil }
 	end
 
 	-- Reads one modifier key: true, false, or nil in a game without the call.
@@ -2010,6 +2031,13 @@ local function build()
 			S.zw.params.onUse(use)
 			return S.zw.used
 		end,
+		-- its "Replace now"; false for a zone without it
+		zoneReplace = function()
+			S.zw.replaced = nil
+			if not (S.zw.params and S.zw.params.replace) then return false end
+			S.zw.params.onReplace()
+			return S.zw.replaced
+		end,
 		-- a ✕ of the window opened as serial, come late (for the zone shown)
 		zoneStale = function(serial) closeFor(serial)() end,
 	})
@@ -2051,7 +2079,7 @@ local function build()
 		react.onMount(function()
 			if S.ctl.mode == "edit" then controller.deselect(S.ctl) end
 			S.zw.open, S.zw.zone, S.zw.type, S.zw.cls, S.zw.sig, S.zw.params = false, nil, nil, nil, nil, nil
-			S.zw.err, S.zw.logged, S.zw.deleted, S.zw.used = nil, nil, nil, nil
+			S.zw.err, S.zw.logged, S.zw.deleted, S.zw.used, S.zw.replaced = nil, nil, nil, nil, nil
 			S.zw.seenOpen, S.zw.seenMode, S.zw.seenSel = nil, nil, nil
 		end)
 		react.onStepTimer(function()

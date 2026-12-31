@@ -37,11 +37,13 @@ class StringsTest(unittest.TestCase):
 
     def test_japanese_ui_text_uses_the_written_verbs(self):
         # UI text says 追加 and 設置, not the spoken 足す and 置く; 配置 is a
-        # written word that only looks like 置か
+        # written word that only looks like 置か, and 置き換える is a word of
+        # its own, the button's name
         s, info = load_json("strings.json"), load_json("_metadata",
                                                        "modinfo.json")
         text = ("".join(s["ja"].values()) + info["description"]
                 + info["summary"]).replace("配置", "")
+        text = text.replace("置き換え", "")
         for w in ("足す", "足し", "足さ", "置く", "置き", "置か", "置い",
                   "既定"):
             self.assertNotIn(w, text)

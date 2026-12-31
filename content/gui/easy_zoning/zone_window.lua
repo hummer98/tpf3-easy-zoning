@@ -1,6 +1,7 @@
 -- The zone window: opened beside the Easy Zoning
 -- window while a zone is selected, with the zone's type (three buttons
--- that change it; a no-building zone's is only named) and "Remove".
+-- that change it; a no-building zone's is only named), "Replace now" (not
+-- for no building) with what it answered, and "Remove".
 --
 -- It opens under its own key with the window api's addWindow and closes
 -- with removeWindow (as the migration dialog), so other mods' windows stay
@@ -23,11 +24,15 @@ zoneWindow.TYPE_ICON = {
 	EZ_USE_N = "::/gui/construction/menu/filter_categories/grass.tga",
 }
 zoneWindow.DELETE_ICON = "::/gui/entity_window/icons/symbol_trash_bin.tga"
+-- vanilla's bulldozer, not a second trash bin: the zone stays
+zoneWindow.REPLACE_ICON = "::/gui/construction/build_control/symbol_bulldozer.tga"
 
 -- The recipe, from the game's react, builtin and gui_react_util (the
 -- spacer). params: title,
 -- typeText, type (its key, for the picture), uses ({ use, key, text } for each
 -- type it can be changed to, nil for a zone whose type stays) and onUse(use),
+-- replaceText, replaceTip and onReplace() ("Replace now"; replaceText nil
+-- for a zone without it), result (the line of its answer, or nil),
 -- cls, removeText and onDelete
 -- (the caller's way out, run by the click), onClose (the ✕) and onBack
 -- (Esc while the window has focus). Remove is made here, not by the caller: react makes a part only while a recipe's
@@ -80,6 +85,35 @@ function zoneWindow.build(react, builtin, gui_react_util)
 			local pic = zoneWindow.TYPE_ICON[params.type]
 			typeRow = row(pic and { icon(pic), text(params.typeText) } or { text(params.typeText) })
 		end
+		local children = { typeRow }
+		if params.replaceText then
+			-- by the types and at the left, away from Remove: the one acts on
+			-- the buildings, the other on the zone
+			children[#children + 1] = row({
+				builtin.Button{
+					meta = { class = "secondary, hummer-easy-zoning-replace", tooltip = params.replaceTip },
+					onClick = function() params.onReplace() end,
+					content = builtin.Component{ layout = row({
+						icon(zoneWindow.REPLACE_ICON), text(params.replaceText) }) },
+				},
+				gui_react_util.makeHorizontalSpacer(),
+			})
+			if params.result then children[#children + 1] = text(params.result) end
+		end
+		-- bottom right, secondary with a red trash bin, as Town
+		-- Zoning's "Delete zone"
+		children[#children + 1] = row({
+			gui_react_util.makeHorizontalSpacer(),
+			builtin.Button{
+				-- 40 high as the Easy Zoning window's buttons, 8 below the row above (layer.css.lua)
+				meta = { class = "secondary, hummer-easy-zoning-remove" },
+				onClick = function() params.onDelete() end,
+				-- in a Component, as Town Zoning's actionButton
+				-- (zoning_layer.script.lua 366): its trash bin shows red
+				content = builtin.Component{ layout = row({
+					icon(zoneWindow.DELETE_ICON, "negative"), text(params.removeText) }) },
+			},
+		})
 		-- the legend's padding as the Easy Zoning window's (layer.css.lua),
 		-- not LayerLegendWrapper: wrapped in it, the window did not open
 		-- ([計測, 40464])
@@ -87,23 +121,7 @@ function zoneWindow.build(react, builtin, gui_react_util)
 			meta = { class = "hummer-easy-zoning-legend" },
 			layout = builtin.BoxLayout{
 				orientation = V,
-				children = {
-					typeRow,
-					-- bottom right, secondary with a red trash bin, as Town
-					-- Zoning's "Delete zone"
-					row({
-						gui_react_util.makeHorizontalSpacer(),
-						builtin.Button{
-							-- 40 high as the Easy Zoning window's buttons, 8 below the type row (layer.css.lua)
-							meta = { class = "secondary, hummer-easy-zoning-remove" },
-							onClick = function() params.onDelete() end,
-							-- in a Component, as Town Zoning's actionButton
-							-- (zoning_layer.script.lua 366): its trash bin shows red
-							content = builtin.Component{ layout = row({
-								icon(zoneWindow.DELETE_ICON, "negative"), text(params.removeText) }) },
-						},
-					}),
-				},
+				children = children,
 			},
 		} } }
 	end)

@@ -292,6 +292,11 @@ local SHAPES = {
 		if id == nil then return nil, "remove needs id" end
 		return { id = id }
 	end,
+	replace = function(a)
+		local id = tonumber(a.id)
+		if id == nil then return nil, "replace needs id" end
+		return { id = id }
+	end,
 	setUse = function(a)
 		-- the type goes out as given: the refusals are the game script's
 		local id = tonumber(a.id)
@@ -401,6 +406,7 @@ local EVENT_HELP = {
 	addDrawn = "{use, poly, clear, shape}: a zone drawn by hand (use R, C, I or N; poly [[x, y], ...]; clear for N, off when left out; shape rect or poly)",
 	remove = "{id}: remove a zone",
 	setUse = "{id, use}: change a zone's type to R, C or I (not of or to a no building zone)",
+	replace = "{id}: remove the buildings that do not fit the zone's type, finished ones too (the window's Replace now; not a no building zone)",
 	move = "{id, i, p, snap}: move point i",
 	addPoint = "{id, i, [j], p, snap}: add a point on the edge after point i",
 	delPoint = "{id, i}: delete point i",

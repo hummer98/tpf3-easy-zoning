@@ -248,6 +248,14 @@ function world.readBuilding(entity, now, hasScaffold)
 	return b
 end
 
+-- Whether the player marked the building to stay ("Historic Preservation"
+-- in vanilla's building window). Asked only when "Replace now" is pressed,
+-- so not a field of readBuilding; false where a build has no such field.
+function world.blocked(entity)
+	local tb = comp(entity, "TOWN_BUILDING")
+	return tb ~= nil and call(function() return tb.blockedDevelopment end) == true
+end
+
 function world.readBuildings(x, y, r, now)
 	local out = {}
 	local hasScaffold = scaffoldType()

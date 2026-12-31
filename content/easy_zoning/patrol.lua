@@ -319,6 +319,56 @@ local function drain(s, w, now, env)
 	return n
 end
 
+-- "Replace now" (game.replace): the buildings in the zone z that no zone
+-- there allows, finished ones too, are put on the list once, let go by z;
+-- drain removes them as any other. Returns { count, kept, unread }, or nil
+-- when the circle could not be listed. count: those to go, already listed
+-- ones too; kept: the finished ones the player preserves, asked only of
+-- those not going already; unread: no use known in the zone, or not
+-- readable at all in its circle (without a place, in or out is not known).
+-- What goes for a no-building zone's sake is left to that zone.
+function patrol.replace(s, w, z, now)
+	tables(s)
+	local c = zones.circleOfZone(z, 0)
+	if not c then return nil end
+	local list, ok = w.inCircle(c.x, c.y, c.r, "TOWN_BUILDING")
+	if not ok then return nil end
+	local out = { count = 0, kept = 0, unread = 0 }
+	for _, e in ipairs(list) do
+		local b = w.readBuilding(e, now)
+		if b == nil then
+			out.unread = out.unread + 1
+		elseif holds(s, z.id, b) then
+			local act, why = zones.verdict(s, b, true)
+			if act == "unknown" then
+				out.unread = out.unread + 1
+			elseif act == "remove" and why == "wrong_use" then
+				local it = s.pending[zones.sendKey(e, b.built)]
+				local going = type(it) == "table" and it.go ~= nil
+				if not going and b.site ~= true and w.blocked(e) then
+					out.kept = out.kept + 1
+				else
+					put(s, e, b.built, b, z.id)
+					out.count = out.count + 1
+				end
+			end
+		end
+	end
+	return out
+end
+
+-- how many buildings on the list each zone lets go, by zone id
+function patrol.waiting(s)
+	local by, out = {}, {}
+	for _, it in pairs(type(s.pending) == "table" and s.pending or {}) do
+		local id = type(it) == "table" and it.go
+		if id then by[id] = (by[id] or 0) + 1 end
+	end
+	for id, n in pairs(by) do out[#out + 1] = { zone = id, n = n } end
+	table.sort(out, function(a, b) return tostring(a.zone) < tostring(b.zone) end)
+	return out
+end
+
 ------------------------------------------------------------------------
 -- the zones: their time, their towns
 ------------------------------------------------------------------------

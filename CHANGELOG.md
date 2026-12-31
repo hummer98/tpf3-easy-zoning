@@ -7,6 +7,17 @@ All notable changes to Easy Zoning are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
+### Added
+- "Replace now" in the window of a residential, commercial or industrial
+  zone removes the buildings in the zone that do not fit its type, finished
+  ones included. They cannot be brought back. Buildings that fit a zone
+  overlapping it, finished buildings where a No building zone overlaps it,
+  and finished buildings under Historic Preservation stay. Up to 4
+  buildings a second go, only while time is running; a line in the window
+  says how many. Without pressing it, nothing changes.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

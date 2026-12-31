@@ -576,6 +576,22 @@ test("world: without SCAFFOLD (stable) the read lists the town buildings and tel
 	if not ok then error(err, 0) end
 end)
 
+test("world: the preserved mark is read guarded; a build without the field, or no building, is not preserved", function()
+	siteScene()
+	local e = 500
+	local tb = map[e][CT.TOWN_BUILDING]
+	eq(world.blocked(e), false, "no such field")
+	for _, c in ipairs({ { true, true }, { false, false }, { 1, false } }) do
+		tb.blockedDevelopment = c[1]
+		eq(world.blocked(e), c[2])
+	end
+	-- a usertype may raise on a name it lacks
+	map[e][CT.TOWN_BUILDING] = setmetatable({}, { __index = function(_, k) error("no field " .. k) end })
+	eq(world.blocked(e), false)
+	map[e][CT.TOWN_BUILDING] = tb
+	eq(world.blocked(999999), false); eq(world.blocked(nil), false)
+end)
+
 test("world: with SCAFFOLD but its listing failing, the read falls back to the town buildings", function()
 	local ok, err = pcall(function()
 		scaffoldScene()
@@ -869,7 +885,7 @@ test("script: subscribes, adds, rebuilds and logs a dump; no guiUpdate (the wind
 	eq(gs.guiUpdateScript, nil); eq(fns.guiUpdate, nil)
 	local state = newState()
 	fns.update(nil, state, 0)
-	eq(#state.subs, 11); truthy(state.v)
+	eq(#state.subs, 12); truthy(state.v)
 	-- one town building in each quadrant: R, C, I, R by capacity
 	addBuilding(500, 100, 100, 0, 40, 1000)
 	addBuilding(510, -100, 100, 1, 30, 1000)
@@ -3944,7 +3960,7 @@ test("layer: the zone window's Remove sends remove and closes it", function()
 	truthy(r.ok, r.error); eq(r.result.event, "hummer_easy_zoning.remove"); eq(r.result.param.id, 7)
 	eq(r.result.ui.zoneWindow.open, false); eq(G.zw(), nil)
 	-- with no zone window the zone window's commands are refused
-	for _, op in ipairs({ "zoneClose", "zoneBack", "zoneDelete", "zoneUse" }) do
+	for _, op in ipairs({ "zoneClose", "zoneBack", "zoneDelete", "zoneUse", "zoneReplace" }) do
 		r = G.ask(op, op == "zoneUse" and { use = "R" } or nil)
 		eq(r.ok, false, op); eq(r.error, "no zone window", op)
 	end
@@ -4336,6 +4352,69 @@ test("layer: a type button pressed right after another zone was selected changes
 	layerTeardown()
 end)
 
+test("layer: Replace now sends the zone shown, and the window shows its answer in one line until another action", function()
+	local G = zoneScene()
+	local R = G.R
+	local function answer(last)
+		last.seq = sentCmds[#sentCmds].param.seq
+		G.gs = { revision = 1, last = last, zones = G.gs.zones }
+		R.timers[#R.timers]()
+	end
+	G.click(-275, -275)
+	local tree = G.zwRender()
+	local old = buttonOf(tree, "EZ_REPLACE")
+	truthy(old); eq(old.meta.tooltip, "EZ_REPLACE_TIP"); eq(hasText(tree, "^EZ_REPLACED"), false)
+	local n = #sentCmds
+	old.onClick()
+	eq(#sentCmds, n + 1)
+	eq(sentCmds[#sentCmds].event, "hummer_easy_zoning.replace"); eq(sentCmds[#sentCmds].param.id, 5)
+	answer({ ok = true, op = "replace", id = 5, count = 12, kept = 0, unread = 0 })
+	truthy(hasText(G.zwRender(), "^EZ_REPLACED$")); eq(G.agree("answered").selected, 5)
+	-- 0 buildings: a line too, also when it takes the place of another
+	buttonOf(G.zwRender(), "EZ_REPLACE").onClick()
+	answer({ ok = true, op = "replace", id = 5, count = 0, kept = 0, unread = 0 })
+	truthy(hasText(G.zwRender(), "^EZ_REPLACED_NONE$")); eq(hasText(G.zwRender(), "^EZ_REPLACED$"), false)
+	-- a refusal: no line here, the reason in the Easy Zoning window
+	buttonOf(G.zwRender(), "EZ_REPLACE").onClick()
+	answer({ ok = false, why = "unreadable" })
+	eq(hasText(G.zwRender(), "^EZ_REPLACED"), false); truthy(hasText(G.render(), "EZ_WHY_OTHER"))
+	-- another zone: its own window has no line, and a button drawn for the
+	-- zone before acts on the zone shown
+	buttonOf(G.zwRender(), "EZ_REPLACE").onClick()
+	answer({ ok = true, op = "replace", id = 5, count = 3, kept = 0, unread = 0 })
+	truthy(hasText(G.zwRender(), "^EZ_REPLACED$"))
+	G.click(350, 350)
+	eq(hasText(G.zwRender(), "^EZ_REPLACED"), false)
+	old.onClick()
+	eq(sentCmds[#sentCmds].param.id, 7)
+	-- the answer comes after the selection went on: not shown for the other
+	G.click(-275, -275)
+	answer({ ok = true, op = "replace", id = 7, count = 3, kept = 0, unread = 0 })
+	eq(hasText(G.zwRender(), "^EZ_REPLACED"), false)
+	-- a no-building zone has no such button, and an old one does nothing there
+	G.click(50, 30)
+	eq(hasText(G.zwRender(), "^EZ_REPLACE$"), false)
+	n = #sentCmds
+	old.onClick(); eq(#sentCmds, n)
+	local r = G.ask("zoneReplace")
+	eq(r.ok, false); eq(r.error, "this zone has no Replace now")
+	layerTeardown()
+end)
+
+test("layer: the probe's zoneReplace is the button, and the view tells the line shown", function()
+	local G = zoneScene()
+	G.click(-275, -275)
+	local r = G.ask("zoneReplace")
+	truthy(r.ok, r.error); eq(r.result.event, "hummer_easy_zoning.replace"); eq(r.result.param.id, 5)
+	eq(r.result.sent, true); eq(r.result.ui.zoneWindow.canReplace, true); eq(r.result.ui.zoneWindow.result, nil)
+	G.gs = { revision = 1, last = { seq = sentCmds[#sentCmds].param.seq, ok = true, op = "replace", id = 5, count = 2, kept = 1, unread = 0 },
+		zones = G.gs.zones }
+	G.R.timers[#G.R.timers]()
+	local v = G.peek()
+	eq(v.zoneWindow.result, "EZ_REPLACED"); eq(v.replaced.count, 2); eq(v.replaced.kept, 1)
+	layerTeardown()
+end)
+
 test("layer: after a refusal, and with another change sent before the answer, the type buttons show the type the zone has", function()
 	local G = zoneScene()
 	local R = G.R
@@ -4398,7 +4477,9 @@ test("layer: the zone window has its type's picture and Town Zoning's secondary 
 		eq(b.children[1].meta.class, "hummer-easy-zoning-swatch, hummer-easy-zoning-swatch-" .. u)
 		eq(b.children[2].text, "EZ_USE_" .. u:upper())
 	end
-	eq(#partsOf(w.content, "ImageView"), 1, "the trash bin is the only picture")
+	local pics = partsOf(w.content, "ImageView")
+	eq(#pics, 2, "Replace now's bulldozer and the trash bin are the only pictures")
+	truthy(pics[1].path:find("symbol_bulldozer.tga", 1, true)); truthy(pics[2].path:find("symbol_trash_bin.tga", 1, true))
 	-- a picture only where the type is a line of text: the others are buttons
 	local zw = require("hummer_easy_zoning::/gui/easy_zoning/zone_window.lua")
 	for _, k in pairs(require(CTL).USE) do eq(zw.TYPE_ICON[k] ~= nil, k == "EZ_USE_N", k) end
@@ -4658,6 +4739,7 @@ test("css: every button 40 high, the rows 8 apart, the heading and the size line
 	end
 	-- the zone window: its Remove row 8 below the type row
 	is("Button!hummer-easy-zoning-remove", "margin", "8,0,0,0")
+	is("Button!hummer-easy-zoning-replace", "minSize", "-1,24"); is("Button!hummer-easy-zoning-replace", "margin", "8,0,0,0")
 	-- the hint gets no margin of ours: the gap above it is the part's above
 	for sel, st in pairs(d) do
 		if sel:find("info-hint", 1, true) then eq(st.margin, nil, "no margin on " .. sel) end
@@ -4727,7 +4809,7 @@ test("css: the windows at the layer window's place or right of it; the zone wind
 	-- the panel's own rules (the next test) are not places
 	for sel in pairs(d) do
 		-- the larger text sizes have a test of their own
-		if sel:find("!font-", 1, true) or sel:find("easy-zoning-auto", 1, true) or sel:find("info-hint", 1, true) or sel:find("swatch", 1, true) or sel:find("ToggleButtonGroup", 1, true) or sel:find("easy-zoning-toggle", 1, true) or sel:find("easy-zoning-heading", 1, true) or sel:find("easy-zoning-size", 1, true) or sel:find("easy-zoning-remove", 1, true) or sel:find("easy-zoning-why", 1, true) or sel:find("easy-zoning-waiting", 1, true) then d[sel] = nil end
+		if sel:find("!font-", 1, true) or sel:find("easy-zoning-auto", 1, true) or sel:find("info-hint", 1, true) or sel:find("swatch", 1, true) or sel:find("ToggleButtonGroup", 1, true) or sel:find("easy-zoning-toggle", 1, true) or sel:find("easy-zoning-heading", 1, true) or sel:find("easy-zoning-size", 1, true) or sel:find("easy-zoning-remove", 1, true) or sel:find("easy-zoning-replace", 1, true) or sel:find("easy-zoning-why", 1, true) or sel:find("easy-zoning-waiting", 1, true) then d[sel] = nil end
 	end
 	local n = 0
 	for _ in pairs(d) do n = n + 1 end
@@ -5108,7 +5190,7 @@ test("probe ext: e2e.add sends option as given; e2e.setUse sends id and use, a w
 		eq(ev.event, "hummer_easy_zoning.setUse"); eq(ev.param.id, 3); eq(ev.param.use, use)
 	end
 	eq(sent("e2e.setUse", { use = "C" }), nil, "no id: nothing sent")
-	for _, k in ipairs({ "e2e.setUse", "ui.rotate", "ui.swap", "ui.zoneUse" }) do eq(C[k].tag, "changes", k) end
+	for _, k in ipairs({ "e2e.setUse", "e2e.replace", "ui.rotate", "ui.swap", "ui.zoneUse", "ui.zoneReplace" }) do eq(C[k].tag, "changes", k) end
 end)
 
 test("F8 probe ext: e2e.add sends free and its angle as given; the town is the one at free, never p's or the node's", function()
